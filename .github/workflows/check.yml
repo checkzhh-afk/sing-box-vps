@@ -1,0 +1,78 @@
+name: Install and subscription checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the installer
+        run: |
+          python3 build.py
+          bash -n dist/sing-box-vps.sh
+          sudo bash dist/sing-box-vps.sh --help
+      - name: Install and check the live subscription
+        shell: bash
+        run: |
+          umask 077
+          sudo bash dist/sing-box-vps.sh install --non-interactive --protocols reality,hysteria2,anytls --http --host 127.0.0.1 > "$RUNNER_TEMP/install"
+          sudo sing-box-vps status
+          url=$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/install")
+          test -n "$url"
+          echo "::add-mask::$url"
+          curl -fsS "$url" > "$RUNNER_TEMP/first.yaml"
+          sudo bash dist/sing-box-vps.sh install --non-interactive > "$RUNNER_TEMP/reinstall"
+          test "$url" = "$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/reinstall")"
+          curl -fsS "$url" | cmp -s - "$RUNNER_TEMP/first.yaml"
+          sudo sing-box-vps configure --name 'Refresh test' > "$RUNNER_TEMP/configure"
+          test "$url" = "$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/configure")"
+          curl -fsS "$url" > "$RUNNER_TEMP/clash.yaml"
+          grep -Fq 'Refresh test' "$RUNNER_TEMP/clash.yaml"
+          sudo sing-box-vps rotate-subscription > "$RUNNER_TEMP/rotate"
+          rotated=$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/rotate")
+          echo "::add-mask::$rotated"
+          test "$rotated" != "$url"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 404
+          curl -fsS "$rotated" | cmp -s - "$RUNNER_TEMP/clash.yaml"
+          sudo sing-box-vps rollback > "$RUNNER_TEMP/rollback"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 404
+          sudo sing-box-vps backup "$RUNNER_TEMP/backup.json"
+          test "$(sudo stat -c '%a' "$RUNNER_TEMP/backup.json")" = 600
+      - name: Check with real sing-box, Caddy and Mihomo
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools"
+          sudo install -m 0755 /usr/local/lib/sing-box-vps/sing-box /usr/local/lib/sing-box-vps/caddy "$tools/"
+          curl --proto '=https' -fsSL https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz -o "$tools/mihomo.gz"
+          echo "223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc  $tools/mihomo.gz" | sha256sum --check
+          gzip -d "$tools/mihomo.gz"
+          chmod +x "$tools/mihomo"
+          SB_VPS_TEST_TOOLS="$tools" python3 -m unittest discover -s tests -v
+          "$tools/mihomo" -t -f "$RUNNER_TEMP/clash.yaml" -d "$tools"
+      - name: Test live forwarding for all three nodes
+        shell: bash
+        run: |
+          printf '\nexternal-controller: 127.0.0.1:19091\n' >> "$RUNNER_TEMP/clash.yaml"
+          mkdir -p "$RUNNER_TEMP/target"
+          printf '%s' 'proxy forwarding verified' > "$RUNNER_TEMP/target/index.html"
+          python3 -m http.server 19090 --bind 127.0.0.1 --directory "$RUNNER_TEMP/target" > "$RUNNER_TEMP/target.log" 2>&1 &
+          target_pid=$!
+          "$RUNNER_TEMP/tools/mihomo" -f "$RUNNER_TEMP/clash.yaml" -d "$RUNNER_TEMP/tools" > "$RUNNER_TEMP/mihomo.log" 2>&1 &
+          proxy_pid=$!
+          trap 'kill "$target_pid" "$proxy_pid" 2>/dev/null || true' EXIT
+          group='http://127.0.0.1:19091/proxies/%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9'
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS "$group" > /dev/null
+          for name in REALITY Hysteria2 AnyTLS; do
+            curl -fsS -X PUT -H 'Content-Type: application/json' -d "{\"name\":\"Refresh test $name\"}" "$group"
+            body=$(curl --noproxy '' -fsS --max-time 12 --proxy http://127.0.0.1:7890 http://127.0.0.1:19090/)
+            test "$body" = 'proxy forwarding verified'
+            printf '%s forwarding verified\n' "$name"
+          done

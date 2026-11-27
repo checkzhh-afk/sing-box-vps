@@ -1,0 +1,62 @@
+# sing-box VPS 一键部署
+
+在 Debian 或 Ubuntu VPS 上安装 sing-box，并生成可直接导入 Clash Verge Rev / Clash Meta（Mihomo）的完整远程订阅。每台 VPS 独立生成凭据。修改节点时，Clash 刷新原链接即可。
+
+## 一行安装
+
+适用于有公网入口、使用 systemd 的 Debian 或 Ubuntu，支持 amd64 和 arm64。通过 SSH 登录 VPS，在宿主机上运行。
+
+```bash
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl --proto '=https' -fsSL https://github.com/checkzhh-afk/sing-box-vps/releases/download/v0.1.0/sing-box-vps.sh -o "$f" && sudo bash "$f" install)
+```
+
+全自动安装时，在同一行末尾把 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+
+| 选项 | 用法 |
+|---|---|
+| `--host` | 指定给节点客户端使用的 IP 或域名，默认检测公网 IP |
+| `--subscription-host` | 指定订阅域名或公网 IP，默认沿用节点地址 |
+| `--protocols reality,hysteria2,anytls` | 自选协议，以逗号分隔 |
+| `--name` | 自定义 Clash 节点名称前缀，默认使用主机名 |
+| `--reality-port`、`--hysteria2-port`、`--anytls-port` | 自定义节点端口 |
+| `--bbr` | 部署成功后启用 BBR + `fq` |
+| `--http` | 在可达端口托管 HTTP 订阅，默认 TCP 18080，也可用 `--subscription-port` 指定 |
+
+默认端口如下。请按安装输出在 VPS 云安全组放行对应端口。
+
+| 用途 | 默认入站端口 |
+|---|---|
+| VLESS + REALITY | TCP 14443 |
+| Hysteria2 | UDP 14444 |
+| AnyTLS（可选） | TCP 14445 |
+| HTTPS 订阅 | TCP 443 |
+
+HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sing-box-vps status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
+
+## 在 Clash 中使用
+
+复制安装完成后输出的 `.../clash.yaml` URL，粘贴到 Clash Verge Rev 的「订阅」或 Clash Meta 客户端的远程配置导入，然后启用。VPS 配置有变化时，点击「更新」，也可以在客户端设置定时刷新。 [Clash Verge Rev 订阅文档](https://www.clashverge.dev/guide/profile.html)
+
+## 日常管理
+
+运行 `sudo sing-box-vps` 打开中文菜单，也可以直接执行以下命令。
+
+| 命令 | 功能 |
+|---|---|
+| `sudo sing-box-vps show` | 查看订阅 URL、协议和端口 |
+| `sudo sing-box-vps status` | 检查服务、监听端口、订阅响应和 HTTPS 证书 |
+| `sudo sing-box-vps logs` | 查看两个服务的近期日志 |
+| `sudo sing-box-vps configure --protocols reality,hysteria2,anytls` | 更新节点及订阅内容 |
+| `sudo sing-box-vps bbr on` / `status` / `off` | 开启、查看或还原 BBR 与队列设置 |
+| `sudo sing-box-vps backup /root/sing-box-vps-backup.json` | 备份节点身份、端口、证书和订阅令牌 |
+| `sudo sing-box-vps rollback` | 恢复上一份可用配置，保留当前订阅令牌 |
+| `sudo sing-box-vps rotate-subscription` | 换订阅令牌，旧链接立即失效 |
+| `sudo sing-box-vps uninstall` | 备份后卸载受管服务 |
+
+同一台 VPS 重跑安装会沿用原凭据和链接。换机时，把备份传到新 VPS，再使用 `sudo bash ./sing-box-vps.sh install --restore /root/sing-box-vps-backup.json --host 新VPS的公网IP`。如果原订阅使用域名，把域名指向新机后可继续使用旧链接。如果原订阅使用 IP，迁移后重新导入脚本输出的链接。
+
+升级时用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
+
+## 构建和验证
+
+执行 `python3 build.py`，生成 `dist/sing-box-vps.sh` 和 `dist/SHA256SUMS`。订阅测试覆盖官方内核加载配置、原链接读取新内容以及旧令牌失效。Linux CI 还会执行实际安装、重跑、改配置和客户端转发检查。

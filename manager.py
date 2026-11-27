@@ -1,0 +1,932 @@
+"""Install and manage a sing-box VPS and its Mihomo subscription."""
+
+import argparse
+from contextlib import contextmanager
+import dataclasses
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+
+
+ROOT = Path('/var/lib/sing-box-vps')
+BIN = Path('/usr/local/lib/sing-box-vps')
+COMMAND = Path('/usr/local/sbin/sing-box-vps')
+UNIT_DIR = Path('/etc/systemd/system')
+CURRENT = ROOT / 'current'
+PREVIOUS = ROOT / 'previous'
+USER = 'sing-box-vps'
+SERVICES = ['sing-box-vps.service', 'sing-box-vps-subscription.service']
+PROTOCOLS = {'reality': ('REALITY', 14443, 'tcp'),
+             'hysteria2': ('Hysteria2', 14444, 'udp'),
+             'anytls': ('AnyTLS', 14445, 'tcp')}
+ACME = 'https://acme-v02.api.letsencrypt.org/directory'
+VERSIONS = {
+    'sing-box': ('SagerNet/sing-box', '1.14.5', 'sing-box-{version}-linux-{arch}.tar.gz', {
+        'amd64': 'ca57e405be6b7dc79a0efa91823a0cc4d81138cbe4a9aacbfd749c65e6fca3b2',
+        'arm64': '1bd0560b1afd4695fb29a28f86131f8426f6cd3ac5f6e844cafae0ab6f493023',
+    }),
+    'caddy': ('caddyserver/caddy', '2.11.9', 'caddy_{version}_linux_{arch}.tar.gz', {
+        'amd64': '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb',
+        'arm64': '5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165',
+    }),
+}
+
+
+class DeployError(Exception):
+    pass
+
+
+def run(*args, capture=False, allow_failure=False, timeout=60, env=None, quiet=False):
+    result = subprocess.run([str(arg) for arg in args], text=True, encoding='utf-8',
+                            errors='replace', capture_output=capture, check=False,
+                            timeout=timeout, env=env,
+                            stdout=subprocess.DEVNULL if quiet else None,
+                            stderr=subprocess.DEVNULL if quiet else None)
+    if result.returncode and not allow_failure:
+        # Some diagnostics include configuration values, so keep failures to the command name.
+        raise DeployError(f'{Path(args[0]).name} 执行失败，退出码 {result.returncode}。')
+    return result
+
+
+def atomic_write(path, data, mode=0o600, gid=None):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.chmod(temporary, mode)
+            if gid is not None:
+                os.chown(temporary, 0, gid)
+            file.write(data.encode('utf-8') if isinstance(data, str) else data)
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def point(link, target):
+    if target is None:
+        link.unlink(missing_ok=True)
+        return
+    temporary = link.with_name(f'.{link.name}-{secrets.token_hex(6)}')
+    try:
+        temporary.symlink_to(target, target_is_directory=True)
+        temporary.replace(link)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def check_host(value):
+    if not isinstance(value, str):
+        raise DeployError('请输入 IP 或域名。')
+    try:
+        address = ipaddress.ip_address(value)
+        if '%' in value or address.is_unspecified or address.is_multicast:
+            raise DeployError('请输入可用于连接的公网 IP 或域名。')
+        return address.compressed
+    except ValueError:
+        name = value.rstrip('.').lower()
+        labels = name.split('.')
+        label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+        if len(name) > 253 or len(labels) < 2 or labels[-1].isdigit() or not all(
+                re.fullmatch(label, part) for part in labels):
+            raise DeployError('请输入有效的 IP 或 ASCII 域名。') from None
+        return name
+
+
+def host_literal(host):
+    return f'[{host}]' if ':' in host else host
+
+
+def discover_address():
+    for url in ('https://api.ipify.org', 'https://api64.ipify.org'):
+        reply = run('curl', '-fsS', '--max-time', '8', url, capture=True, allow_failure=True)
+        try:
+            address = ipaddress.ip_address(reply.stdout.strip())
+        except ValueError:
+            continue
+        if address.is_global:
+            return address.compressed
+    raise DeployError('未能识别公网 IP，请用 --host 指定节点地址。')
+
+
+@dataclasses.dataclass
+class Settings:
+    name: str
+    host: str
+    subscription_host: str
+    publication: str
+    subscription_port: int
+    ports: dict
+    reality_server: str
+    token: str
+    credential: str
+    hy2_password: str
+    anytls_password: str
+    reality_private: str
+    reality_public: str
+    reality_short_id: str
+    certificate: str
+    certificate_key: str
+
+    def validate(self):
+        if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 60 or any(
+                ord(char) < 32 or ord(char) == 127 for char in self.name):
+            raise DeployError('节点名称须为 1 至 60 个可显示字符。')
+        self.host = check_host(self.host)
+        self.subscription_host = check_host(self.subscription_host)
+        self.reality_server = check_host(self.reality_server)
+        if self.publication not in ('http', 'https'):
+            raise DeployError('订阅服务类型无效。')
+        if not isinstance(self.ports, dict) or not self.ports or self.ports.keys() - PROTOCOLS.keys():
+            raise DeployError('请选择 reality、hysteria2 或 anytls 中至少一个协议。')
+        all_ports = [self.subscription_port, *self.ports.values()]
+        if any(type(port) is not int or not 1 <= port <= 65535 for port in all_ports):
+            raise DeployError('端口须在 1 至 65535 之间。')
+        listeners = [(self.subscription_port, 'tcp')]
+        listeners.extend((port, PROTOCOLS[protocol][2]) for protocol, port in self.ports.items())
+        if len(set(listeners)) != len(listeners):
+            raise DeployError('同一传输协议的监听端口不能重复。')
+        if self.publication == 'https':
+            if self.subscription_port != 443:
+                raise DeployError('自动 HTTPS 使用 TCP 443 验证证书。')
+            try:
+                address = ipaddress.ip_address(self.subscription_host)
+            except ValueError:
+                address = None
+            if address is not None and not address.is_global:
+                raise DeployError('IP 证书需要公网 IP，请指定订阅域名或使用 --http。')
+        patterns = {'token': '[0-9a-f]{64}', 'credential': '[0-9a-f-]{36}',
+                    'hy2_password': '[A-Za-z0-9_-]{43}', 'anytls_password': '[A-Za-z0-9_-]{43}',
+                    'reality_private': '[A-Za-z0-9_-]{43}', 'reality_public': '[A-Za-z0-9_-]{43}',
+                    'reality_short_id': '[0-9a-f]{16}'}
+        for field, pattern in patterns.items():
+            value = getattr(self, field)
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise DeployError(f'配置里的 {field} 格式无效。')
+        if not all(isinstance(pem, str) for pem in (self.certificate, self.certificate_key)):
+            raise DeployError('节点证书格式无效。')
+        try:
+            ssl.PEM_cert_to_DER_cert(self.certificate)
+        except ValueError as error:
+            raise DeployError('节点证书格式无效。') from error
+        return self
+
+
+def make_credentials(binary, directory):
+    output = run(binary, 'generate', 'reality-keypair', capture=True).stdout
+    keys = dict((key.lower().replace(' ', ''), value.strip()) for key, value in
+                (line.split(':', 1) for line in output.splitlines() if ':' in line))
+    if not {'privatekey', 'publickey'} <= keys.keys():
+        raise DeployError('无法读取 sing-box 生成的 REALITY 密钥。')
+    certificate, key = directory / 'cert.pem', directory / 'key.pem'
+    run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+        '-sha256', '-days', '1825', '-nodes', '-subj', '/CN=node.internal',
+        '-addext', 'subjectAltName=DNS:node.internal', '-out', certificate, '-keyout', key,
+        capture=True)
+    return {'token': secrets.token_hex(32), 'credential': str(uuid.uuid4()),
+            'hy2_password': secrets.token_urlsafe(32), 'anytls_password': secrets.token_urlsafe(32),
+            'reality_private': keys['privatekey'], 'reality_public': keys['publickey'],
+            'reality_short_id': secrets.token_hex(8), 'certificate': certificate.read_text(),
+            'certificate_key': key.read_text()}
+
+
+def subscription_path(settings):
+    return f'/s/{settings.token}/clash.yaml'
+
+
+def subscription_url(settings):
+    default_port = 443 if settings.publication == 'https' else 80
+    port = f':{settings.subscription_port}' if settings.subscription_port != default_port else ''
+    return f'{settings.publication}://{host_literal(settings.subscription_host)}{port}{subscription_path(settings)}'
+
+
+def enabled_protocols(settings):
+    return [protocol for protocol in PROTOCOLS if protocol in settings.ports]
+
+
+def sing_box_config(settings, config_dir):
+    inbounds = []
+    for protocol in enabled_protocols(settings):
+        base = {'tag': protocol, 'listen': '::', 'listen_port': settings.ports[protocol]}
+        tls = {'enabled': True, 'server_name': 'node.internal',
+               'certificate_path': (config_dir / 'cert.pem').as_posix(),
+               'key_path': (config_dir / 'key.pem').as_posix()}
+        if protocol == 'reality':
+            base.update(type='vless', users=[{'uuid': settings.credential, 'flow': 'xtls-rprx-vision'}],
+                        tls={'enabled': True, 'server_name': settings.reality_server,
+                             'reality': {'enabled': True, 'private_key': settings.reality_private,
+                                         'short_id': [settings.reality_short_id],
+                                         'handshake': {'server': settings.reality_server, 'server_port': 443}}})
+        elif protocol == 'hysteria2':
+            base.update(type=protocol, users=[{'password': settings.hy2_password}], tls=tls)
+        elif protocol == 'anytls':
+            base.update(type=protocol, users=[{'password': settings.anytls_password}], tls=tls)
+        inbounds.append(base)
+    return {'log': {'level': 'warn', 'timestamp': True}, 'inbounds': inbounds,
+            'outbounds': [{'type': 'direct', 'tag': 'direct'}], 'route': {'final': 'direct'}}
+
+
+def clash_config(settings):
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(settings.certificate)).hexdigest()
+    proxies = []
+    for protocol in enabled_protocols(settings):
+        proxy = {'name': f'{settings.name} {PROTOCOLS[protocol][0]}', 'server': settings.host,
+                 'port': settings.ports[protocol], 'udp': True}
+        if protocol == 'reality':
+            proxy.update(type='vless', uuid=settings.credential, flow='xtls-rprx-vision',
+                         network='tcp', tls=True, servername=settings.reality_server,
+                         **{'client-fingerprint': 'chrome', 'reality-opts': {
+                             'public-key': settings.reality_public, 'short-id': settings.reality_short_id}})
+        else:
+            password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
+            proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
+        proxies.append(proxy)
+    config = {'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning',
+              'proxies': proxies,
+              'proxy-groups': [{'name': '节点选择', 'type': 'select',
+                                'proxies': [proxy['name'] for proxy in proxies] + ['DIRECT']}],
+              'rules': ['MATCH,节点选择']}
+    # YAML permits JSON flow values. Quoting all values this way also avoids YAML injection.
+    return ''.join(f'{key}: {json.dumps(value, ensure_ascii=False)}\n' for key, value in config.items())
+
+
+def caddy_config(settings, config_dir):
+    default_sni = ''
+    if settings.publication == 'http':
+        address = f'http://:{settings.subscription_port}'
+        tls = ''
+    else:
+        address = host_literal(settings.subscription_host)
+        try:
+            ipaddress.ip_address(settings.subscription_host)
+        except ValueError:
+            profile = ''
+        else:
+            profile = '            profile shortlived\n'
+            default_sni = f'    default_sni {settings.subscription_host}\n'
+        tls = ('    tls {\n        issuer acme {\n'
+               f'            dir {ACME}\n            disable_http_challenge\n{profile}'
+               '        }\n    }\n')
+    return ('{\n    admin off\n    auto_https disable_redirects\n'
+            '    servers {\n        protocols h1 h2\n    }\n'
+            f'    skip_install_trust\n{default_sni}}}\n'
+            f'{address} {{\n{tls}'
+            f'    @subscription path {subscription_path(settings)}\n'
+            '    handle @subscription {\n'
+            '        rewrite * /clash.yaml\n'
+            f'        root * {json.dumps((config_dir / "public").as_posix())}\n'
+            '        header Content-Type "application/yaml; charset=utf-8"\n'
+            '        header Cache-Control "no-store"\n'
+            '        header Referrer-Policy "no-referrer"\n'
+            '        file_server\n    }\n'
+            '    handle {\n        respond 404\n    }\n}\n')
+
+
+def require_host():
+    if platform.system() != 'Linux' or os.geteuid() != 0:
+        raise DeployError('请在 Debian 或 Ubuntu VPS 上使用 sudo 或 root。')
+    values = dict(line.partition('=')[::2] for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
+    if values.get('ID', '').strip('"') not in ('debian', 'ubuntu') or not Path('/run/systemd/system').is_dir():
+        raise DeployError('此脚本需要 Debian 或 Ubuntu 和运行中的 systemd。')
+    if platform.machine().lower() not in ('x86_64', 'aarch64', 'arm64'):
+        raise DeployError('此脚本支持 amd64 和 arm64。')
+
+
+@contextmanager
+def lock():
+    import fcntl
+    descriptor = os.open('/run/lock/sing-box-vps.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'a', encoding='ascii') as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
+def dependencies():
+    if (not all(shutil.which(binary) for binary in ('curl', 'openssl', 'ip', 'tc', 'modprobe'))
+            or not Path('/etc/ssl/certs/ca-certificates.crt').exists()):
+        run('apt-get', 'update', timeout=300)
+        run('apt-get', 'install', '-y', '--no-install-recommends', 'ca-certificates', 'curl',
+            'openssl', 'iproute2', 'kmod', timeout=300, env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'))
+
+
+def fetch_binary(name, destination):
+    repo, version, pattern, checksums = VERSIONS[name]
+    arch = 'amd64' if platform.machine().lower() == 'x86_64' else 'arm64'
+    filename = pattern.format(version=version, arch=arch)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        archive_path = Path(directory) / filename
+        url = f'https://github.com/{repo}/releases/download/v{version}/{filename}'
+        run('curl', '-fLsS', '--proto', '=https', '--proto-redir', '=https', '--retry', '2',
+            '--connect-timeout', '15', '--max-time', '100', '-o', archive_path, url, timeout=320)
+        if hashlib.sha256(archive_path.read_bytes()).hexdigest() != checksums[arch]:
+            raise DeployError(f'{name} 发行包的 SHA-256 校验失败。')
+        with tarfile.open(archive_path, 'r:gz') as archive:
+            members = [part for part in archive.getmembers() if part.isfile() and Path(part.name).name == name]
+            if len(members) != 1:
+                raise DeployError(f'{name} 发行包内容异常。')
+            atomic_write(destination, archive.extractfile(members[0]).read(), 0o755)
+
+
+def service_file(name):
+    if name == SERVICES[0]:
+        command = f'{BIN}/sing-box run -c {CURRENT}/server.json'
+        extra = ''
+    else:
+        command = f'{BIN}/caddy run --config {CURRENT}/Caddyfile --adapter caddyfile'
+        extra = (f'Environment=XDG_DATA_HOME={ROOT}/caddy-data\n'
+                 f'Environment=XDG_CONFIG_HOME={ROOT}/caddy-data\n'
+                 f'ReadWritePaths={ROOT}/caddy-data\n')
+    return ('# Managed by sing-box-vps\n[Unit]\nDescription=sing-box VPS managed service\nAfter=network-online.target\n'
+            'Wants=network-online.target\n\n[Service]\nType=simple\n'
+            f'User={USER}\nGroup={USER}\nExecStart={command}\n{extra}'
+            'AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n'
+            'NoNewPrivileges=true\nPrivateTmp=true\nProtectHome=true\nProtectSystem=strict\n'
+            'UMask=0077\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n')
+
+
+def prepare():
+    import grp
+    import pwd
+    dependencies()
+    try:
+        service_user = pwd.getpwnam(USER)
+    except KeyError:
+        run('useradd', '--system', '--user-group', '--no-create-home', '--home-dir', ROOT,
+            '--shell', '/usr/sbin/nologin', USER)
+        service_user = pwd.getpwnam(USER)
+    if service_user.pw_dir != str(ROOT) or grp.getgrgid(service_user.pw_gid).gr_name != USER:
+        raise DeployError(f'系统已存在另一个 {USER} 账户。')
+    gid = service_user.pw_gid
+    for directory in (ROOT, ROOT / 'generations', ROOT / 'caddy-data', BIN):
+        if directory.is_symlink():
+            raise DeployError(f'受管目录不能是符号链接：{directory}')
+        directory.mkdir(mode=0o750, exist_ok=True)
+        os.chown(directory, service_user.pw_uid if directory.name == 'caddy-data' else 0, gid)
+        directory.chmod(0o750)
+    for name in VERSIONS:
+        if not (BIN / name).is_file():
+            print(f'下载并校验 {name} {VERSIONS[name][1]}…', flush=True)
+            fetch_binary(name, BIN / name)
+    for name in SERVICES:
+        destination = UNIT_DIR / name
+        data = service_file(name)
+        if destination.exists() and not destination.read_text().startswith('# Managed by sing-box-vps\n'):
+            raise DeployError(f'发现自定义服务文件，请先处理冲突：{destination}')
+        atomic_write(destination, data, 0o644)
+    run('systemctl', 'daemon-reload')
+    return gid
+
+
+def current_settings():
+    path = CURRENT / 'state.json'
+    if not path.is_file():
+        raise DeployError('尚未部署，请先运行 install。')
+    return Settings(**json.loads(path.read_text(encoding='utf-8'))).validate()
+
+
+def write_generation(settings, generation, gid):
+    generation.chmod(0o750)
+    if gid is not None:
+        os.chown(generation, 0, gid)
+    public = generation / 'public'
+    public.mkdir(mode=0o750, exist_ok=True)
+    if gid is not None:
+        os.chown(public, 0, gid)
+    public.chmod(0o750)
+    atomic_write(generation / 'state.json', json.dumps(dataclasses.asdict(settings), ensure_ascii=False, indent=2) + '\n')
+    atomic_write(generation / 'server.json', json.dumps(sing_box_config(settings, generation), indent=2) + '\n', 0o640, gid)
+    atomic_write(generation / 'cert.pem', settings.certificate, 0o640, gid)
+    atomic_write(generation / 'key.pem', settings.certificate_key, 0o640, gid)
+    atomic_write(generation / 'Caddyfile', caddy_config(settings, generation), 0o640, gid)
+    atomic_write(public / 'clash.yaml', clash_config(settings), 0o640, gid)
+
+
+def validate_generation(generation, binaries=BIN):
+    result = run(binaries / 'sing-box', 'check', '-c', generation / 'server.json', capture=True, allow_failure=True)
+    if result.returncode:
+        raise DeployError('sing-box 节点配置校验失败，配置未应用。')
+    with tempfile.TemporaryDirectory(dir=ROOT) as storage:
+        result = run(binaries / 'caddy', 'validate', '--config', generation / 'Caddyfile', '--adapter', 'caddyfile',
+                     capture=True, allow_failure=True, env=dict(os.environ, XDG_DATA_HOME=storage, XDG_CONFIG_HOME=storage))
+        if result.returncode:
+            raise DeployError('Caddy 订阅配置校验失败，配置未应用。')
+
+
+def is_active(service):
+    return run('systemctl', 'is-active', '--quiet', service, allow_failure=True).returncode == 0
+
+
+def restart_services():
+    run('systemctl', 'restart', *SERVICES, capture=True)
+    time.sleep(1)
+    if not all(is_active(service) for service in SERVICES):
+        raise DeployError('节点或订阅服务未成功启动，请查看服务日志。')
+
+
+def apply_generation(generation):
+    old = CURRENT.resolve() if CURRENT.is_symlink() else None
+    if CURRENT.exists() and old is None:
+        raise DeployError(f'发现非受管配置目录：{CURRENT}')
+    point(CURRENT, generation)
+    try:
+        restart_services()
+        run('systemctl', 'enable', *SERVICES, capture=True)
+    except (Exception, KeyboardInterrupt):
+        point(CURRENT, old)
+        verb = 'restart' if old else 'disable'
+        args = [] if old else ['--now']
+        run('systemctl', verb, *args, *SERVICES, capture=True, allow_failure=True)
+        raise
+    point(PREVIOUS, old)
+
+
+def clean_generations():
+    kept = {link.resolve() for link in (CURRENT, PREVIOUS) if link.is_symlink()}
+    for directory in (ROOT / 'generations').iterdir():
+        if (directory.name.startswith('config-') and not directory.is_symlink()
+                and directory.is_dir() and directory not in kept):
+            shutil.rmtree(directory)
+
+
+def listener_map(settings):
+    if settings is None:
+        return {}
+    return {(settings.subscription_port, 'tcp'): 'subscription', **{
+        (port, PROTOCOLS[protocol][2]): 'node' for protocol, port in settings.ports.items()}}
+
+
+def check_ports(settings, old):
+    previous = listener_map(old)
+    for (port, transport), service in listener_map(settings).items():
+        if (port, transport) in previous:
+            if previous[port, transport] != service:
+                raise DeployError(f'{transport.upper()} {port} 正从另一项本脚本服务释放，请分两次修改。')
+            continue
+        try:
+            kind = socket.SOCK_DGRAM if transport == 'udp' else socket.SOCK_STREAM
+            with socket.socket(socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET, kind) as listener:
+                if transport == 'tcp':
+                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if listener.family == socket.AF_INET6:
+                    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                listener.bind(('::' if listener.family == socket.AF_INET6 else '0.0.0.0', port))
+        except OSError as error:
+            raise DeployError(f'{transport.upper()} {port} 无法监听，请检查端口占用或更换端口。') from error
+
+
+def apply(settings, old, gid):
+    settings.validate()
+    check_ports(settings, old)
+    candidate = Path(tempfile.mkdtemp(prefix='config-', dir=ROOT / 'generations'))
+    try:
+        write_generation(settings, candidate, gid)
+        validate_generation(candidate)
+        apply_generation(candidate)
+    except (Exception, KeyboardInterrupt):
+        if not CURRENT.is_symlink() or CURRENT.resolve() != candidate:
+            shutil.rmtree(candidate)
+        raise
+    clean_generations()
+
+
+def response(settings, path=None):
+    host = host_literal(settings.subscription_host)
+    port = settings.subscription_port
+    url = subscription_url(settings)
+    if path is not None:
+        url = url.replace(subscription_path(settings), path)
+    return run('curl', '--noproxy', '*', '-fsS', '--max-time', '4', '--connect-to',
+               f'{host}:{port}:127.0.0.1:{port}', url, capture=True, allow_failure=True, timeout=7)
+
+
+def show(settings):
+    print('\nClash / Mihomo 订阅链接，请私下保存。\n' + subscription_url(settings))
+    print('\n云防火墙或安全组需要放行的入站端口')
+    for protocol in enabled_protocols(settings):
+        label, _, transport = PROTOCOLS[protocol]
+        print(f'  {transport.upper():3} {settings.ports[protocol]}  {label}')
+    print(f'  TCP {settings.subscription_port}  {settings.publication.upper()} 订阅')
+    if settings.publication == 'http':
+        print('HTTP 订阅含有节点凭据，下载过程使用明文。')
+
+
+def status(settings):
+    all_active = True
+    for service in SERVICES:
+        active = is_active(service)
+        print(f'{service}  {"运行中" if active else "未运行"}')
+        all_active = all_active and active
+    result = response(settings)
+    if result.returncode == 0 and result.stdout == clash_config(settings):
+        print('订阅本机验证成功。请从客户端网络测试公网访问。')
+    elif settings.publication == 'https':
+        print('本机尚未通过订阅 TLS 或内容检查。请确认 TCP 443 公网可达、域名解析及证书签发日志。')
+    else:
+        print('本机订阅下载或内容检查失败。')
+    if settings.publication == 'https' and result.returncode == 0:
+        try:
+            with socket.create_connection(('127.0.0.1', settings.subscription_port), timeout=4) as connection:
+                with ssl.create_default_context().wrap_socket(connection, server_hostname=settings.subscription_host) as tls:
+                    print('订阅证书到期时间（UTC）', tls.getpeercert()['notAfter'])
+        except OSError:
+            print('暂时无法读取订阅证书状态。')
+    run('ss', '-lntu', capture=False)
+    return all_active and result.returncode == 0 and result.stdout == clash_config(settings)
+
+
+BBR_FILE = Path('/etc/sysctl.d/99-sing-box-vps-bbr.conf')
+BBR_KEYS = {'net.ipv4.tcp_congestion_control': 'bbr', 'net.core.default_qdisc': 'fq'}
+BBR_CONTENT = ''.join(f'{key} = {value}\n' for key, value in BBR_KEYS.items())
+SIMPLE_QUEUES = {'fq_codel', 'pfifo_fast', 'fq_pie'}
+
+
+def sysctl(key):
+    return run('sysctl', '-n', key, capture=True).stdout.strip()
+
+
+def default_devices():
+    routes = []
+    for family in ('-4', '-6'):
+        routes.extend(json.loads(run('ip', '-j', family, 'route', 'show', 'default', capture=True).stdout))
+    return sorted({route['dev'] for route in routes if route.get('dev') not in ('lo', None)})
+
+
+def queues(device):
+    result = run('tc', '-j', 'qdisc', 'show', 'dev', device, capture=True, allow_failure=True)
+    return json.loads(result.stdout) if result.returncode == 0 else []
+
+
+def bbr_status():
+    print(f'TCP 拥塞控制  {sysctl("net.ipv4.tcp_congestion_control")}')
+    print(f'内核默认队列  {sysctl("net.core.default_qdisc")}')
+    for device in default_devices():
+        current = ', '.join(f'{queue["kind"]} ({queue.get("parent", "root")})' for queue in queues(device))
+        print(f'{device} 实际队列  {current or "无法读取"}')
+
+
+def change_queue(entry, kind=None):
+    location = ['root'] if entry['parent'] is None else ['parent', entry['parent']]
+    args = [] if kind is None else ['handle', entry['handle'], kind]
+    return run('tc', 'qdisc', 'del' if kind is None else 'replace', 'dev', entry['device'],
+               *location, *args, capture=True, allow_failure=True).returncode == 0
+
+
+def set_bbr(action):
+    record = ROOT / 'bbr.json'
+    if action == 'status':
+        bbr_status()
+        return
+    if action == 'off':
+        if not record.is_file():
+            print('没有本脚本保存的 BBR 设置。')
+            bbr_status()
+            return
+        original = json.loads(record.read_text())
+        if BBR_FILE.exists() and BBR_FILE.read_text() != BBR_CONTENT:
+            raise DeployError('BBR 配置文件已被其他程序修改，请先核对它。')
+        for key, value in original['sysctl'].items():
+            if sysctl(key) == BBR_KEYS[key]:
+                run('sysctl', '-w', f'{key}={value}', capture=True)
+        for entry in original['queues']:
+            active = next((q for q in queues(entry['device'])
+                           if q.get('parent') == entry['parent'] and q['kind'] == 'fq'), None)
+            if active and active.get('handle') in (entry['handle'], '0:'):
+                if not change_queue(entry):
+                    raise DeployError(f'{entry["device"]} 的实际队列未能恢复。')
+                remaining = queues(entry['device'])
+                if not any(q.get('parent') == entry['parent'] and q['kind'] == entry['kind'] for q in remaining):
+                    if not change_queue(entry, entry['kind']):
+                        raise DeployError(f'{entry["device"]} 的原队列类型未能恢复。')
+        BBR_FILE.unlink(missing_ok=True)
+        record.unlink()
+        bbr_status()
+        return
+
+    if record.is_file():
+        if not BBR_FILE.is_file() or BBR_FILE.read_text() != BBR_CONTENT:
+            raise DeployError('已保存的 BBR 备份与系统配置不一致，请先恢复。')
+        run('sysctl', '-p', BBR_FILE, capture=True)
+        bbr_status()
+        return
+    if BBR_FILE.exists():
+        raise DeployError('系统已有同名 BBR 配置文件。')
+    if 'bbr' not in sysctl('net.ipv4.tcp_available_congestion_control').split():
+        run('modprobe', 'tcp_bbr', capture=True, allow_failure=True)
+    if 'bbr' not in sysctl('net.ipv4.tcp_available_congestion_control').split():
+        raise DeployError('VPS 内核未提供可用的 BBR。')
+    saved = {'sysctl': {key: sysctl(key) for key in BBR_KEYS}, 'queues': []}
+    for device in default_devices():
+        for queue in queues(device):
+            if queue['kind'] not in SIMPLE_QUEUES or queue.get('handle') != '0:':
+                continue
+            saved['queues'].append({'device': device, 'parent': queue.get('parent'), 'kind': queue['kind'],
+                                    'handle': f'{0xbba + len(saved["queues"]):x}:'})
+    ROOT.mkdir(mode=0o750, exist_ok=True)
+    atomic_write(record, json.dumps(saved, indent=2) + '\n')
+    atomic_write(BBR_FILE, BBR_CONTENT, 0o644)
+    try:
+        run('sysctl', '-p', BBR_FILE, capture=True)
+    except (Exception, KeyboardInterrupt):
+        set_bbr('off')
+        raise
+    for entry in saved['queues']:
+        if not change_queue(entry, 'fq'):
+            print(f'{entry["device"]} 的现有队列无法切换，请查看实际队列。')
+    bbr_status()
+
+
+def backup(settings, path):
+    target = Path(path).expanduser().resolve()
+    if target.exists():
+        raise DeployError('备份文件已存在，请换一个文件名。')
+    details = json.dumps({'format': 1, 'settings': dataclasses.asdict(settings)}, ensure_ascii=False, indent=2)
+    atomic_write(target, details + '\n')
+    print(f'已备份到 {target}，文件包含节点和订阅凭据。')
+
+
+def read_backup(path):
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or data.get('format') != 1:
+        raise DeployError('备份格式无效。')
+    try:
+        return Settings(**data['settings']).validate()
+    except (KeyError, TypeError) as error:
+        raise DeployError('备份配置不完整或格式无效。') from error
+
+
+def upgrade():
+    generation = CURRENT.resolve()
+    with tempfile.TemporaryDirectory(dir=BIN) as directory:
+        candidate = Path(directory)
+        for name in VERSIONS:
+            fetch_binary(name, candidate / name)
+            shutil.copy2(BIN / name, candidate / (name + '.previous'))
+        validate_generation(generation, candidate)
+        replaced = []
+        try:
+            for name in VERSIONS:
+                (candidate / name).replace(BIN / name)
+                replaced.append(name)
+            restart_services()
+        except (Exception, KeyboardInterrupt):
+            for name in replaced:
+                (candidate / (name + '.previous')).replace(BIN / name)
+            restart_services()
+            raise
+
+
+def set_options(parser):
+    parser.add_argument('--host', help='节点公网 IP 或域名，首次安装时自动检测')
+    parser.add_argument('--subscription-host', help='订阅域名或订阅公网 IP')
+    parser.add_argument('--name', help='Clash 节点名称前缀')
+    parser.add_argument('--protocols', help='逗号分隔，例如 reality,hysteria2,anytls')
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument('--http', dest='publication', action='store_const', const='http')
+    transport.add_argument('--https', dest='publication', action='store_const', const='https')
+    parser.add_argument('--subscription-port', type=int, help='HTTP 的端口，HTTPS 使用 TCP 443')
+    parser.add_argument('--reality-server', help='REALITY 握手目标域名')
+    for protocol in PROTOCOLS:
+        parser.add_argument(f'--{protocol}-port', type=int)
+
+
+def parser_for_commands():
+    parser = argparse.ArgumentParser(prog='sing-box-vps', description='部署 sing-box 并生成 Clash 远程订阅。')
+    commands = parser.add_subparsers(dest='command')
+    install = commands.add_parser('install', help='安装或恢复已有部署')
+    set_options(install)
+    install.add_argument('--restore', metavar='FILE', help='从受信任的备份文件恢复部署')
+    install.add_argument('--bbr', action='store_true', help='安装成功后开启 BBR + fq')
+    install.add_argument('--non-interactive', action='store_true', help='使用参数和默认值，无需回答问题')
+    set_options(commands.add_parser('configure', help='修改协议、地址、名称或端口'))
+    commands.add_parser('show', help='显示 Clash 订阅和端口')
+    commands.add_parser('status', help='检查服务、端口、订阅内容和证书')
+    commands.add_parser('logs', help='查看近期日志')
+    commands.add_parser('rotate-subscription', help='换订阅令牌，让旧链接失效')
+    commands.add_parser('rollback', help='恢复上一份服务器和订阅配置')
+    commands.add_parser('upgrade', help='使用此安装器锁定的官方版本升级服务')
+    commands.add_parser('backup', help='备份节点配置和凭据').add_argument('path')
+    commands.add_parser('bbr', help='开启、查看或恢复 BBR 和 fq').add_argument('action', choices=('on', 'status', 'off'))
+    uninstall = commands.add_parser('uninstall', help='备份并卸载受管服务')
+    uninstall.add_argument('--yes', action='store_true')
+    uninstall.add_argument('--backup', metavar='FILE', help='备份位置，默认位于 /root')
+    return parser
+
+
+def ask(label, default):
+    return input(f'{label} [{default}] ').strip() or default
+
+
+def prompt_install(options):
+    if options.protocols is None:
+        options.protocols = ask('协议（逗号分隔，可加 anytls）', 'reality,hysteria2')
+    if options.subscription_host is None:
+        options.subscription_host = ask('订阅域名，回车使用公网 IP', '') or None
+    if options.publication is None:
+        options.publication = ask('订阅方式（https/http）', 'https').lower()
+    if not options.bbr:
+        options.bbr = ask('开启 BBR + fq（y/n）', 'n').lower() == 'y'
+
+
+def is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def options_to_settings(options, base=None, migrating=False):
+    if base is None:
+        host = options.host or discover_address()
+        publication = options.publication or 'https'
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            credentials = make_credentials(BIN / 'sing-box', Path(directory))
+        base = Settings(name=socket.gethostname()[:60], host=host, subscription_host=host, publication=publication,
+                        subscription_port=443 if publication == 'https' else 18080,
+                        ports={protocol: PROTOCOLS[protocol][1] for protocol in ('reality', 'hysteria2')},
+                        reality_server='addons.mozilla.org', **credentials)
+    host = options.host or (discover_address() if migrating and is_ip(base.host) else base.host)
+    subscription_host = options.subscription_host or (host if migrating and is_ip(base.subscription_host)
+                                                     else base.subscription_host)
+    publication = options.publication or base.publication
+    subscription_port = options.subscription_port
+    if subscription_port is None:
+        subscription_port = base.subscription_port if publication == base.publication else (443 if publication == 'https' else 18080)
+    selected = options.protocols.split(',') if options.protocols is not None else list(base.ports)
+    selected = [protocol.strip().lower() for protocol in selected]
+    if set(selected) - set(PROTOCOLS):
+        raise DeployError('协议可选 reality、hysteria2、anytls。')
+    ports = {}
+    for protocol in PROTOCOLS:
+        explicit = getattr(options, protocol + '_port')
+        if protocol in selected:
+            ports[protocol] = explicit if explicit is not None else base.ports.get(protocol, PROTOCOLS[protocol][1])
+        elif explicit is not None:
+            raise DeployError(f'{protocol} 已禁用，不能设置它的端口。')
+    return dataclasses.replace(base, name=options.name or base.name, host=host, subscription_host=subscription_host,
+                               publication=publication, subscription_port=subscription_port, ports=ports,
+                               reality_server=options.reality_server or base.reality_server).validate()
+
+
+def install_manager(source):
+    if Path(source).resolve() != COMMAND.resolve():
+        data = Path(source).read_bytes()
+        if not data.startswith(b'#!/usr/bin/env bash\n'):
+            raise DeployError('请使用构建生成的 sing-box-vps.sh。')
+        atomic_write(COMMAND, data, 0o755)
+
+
+def uninstall(settings, options):
+    if not options.yes:
+        if not sys.stdin.isatty() or ask('备份并卸载受管服务（输入 yes 确认）', 'no') != 'yes':
+            return
+    backup(settings, options.backup or f'/root/sing-box-vps-backup-{time.strftime("%Y%m%d-%H%M%S")}.json')
+    if (ROOT / 'bbr.json').is_file():
+        set_bbr('off')
+    run('systemctl', 'disable', '--now', *SERVICES, capture=True)
+    for service in SERVICES:
+        (UNIT_DIR / service).unlink()
+    run('systemctl', 'daemon-reload')
+    shutil.rmtree(ROOT)
+    shutil.rmtree(BIN)
+    COMMAND.unlink(missing_ok=True)
+    run('userdel', USER)
+    print('已卸载。')
+
+
+def menu(parser, source):
+    actions = {'1': ('查看订阅', ['show']), '2': ('查看状态', ['status']),
+               '3': ('修改节点', ['configure']), '4': ('查看日志', ['logs']),
+               '5': ('BBR + fq', ['bbr']), '6': ('备份', ['backup']),
+               '7': ('恢复上一份配置', ['rollback']), '8': ('重置订阅链接', ['rotate-subscription']),
+               '9': ('从备份文件恢复', ['install', '--restore']), '10': ('升级受管程序', ['upgrade']),
+               '11': ('卸载', ['uninstall'])}
+    print('\nsing-box VPS 管理\n')
+    for number, (label, _) in actions.items():
+        print(f'{number:>2}  {label}')
+    selection = input('\n选择操作，回车退出 ').strip()
+    if not selection:
+        return 0
+    if selection not in actions:
+        raise DeployError('选项无效。')
+    args = actions[selection][1].copy()
+    if selection == '3':
+        old = current_settings()
+        args.extend(['--protocols', ask('启用协议', ','.join(enabled_protocols(old))),
+                     '--name', ask('节点名称前缀', old.name), '--host', ask('节点地址', old.host)])
+        for protocol in args[2].split(','):
+            protocol = protocol.strip().lower()
+            if protocol in PROTOCOLS:
+                args.extend([f'--{protocol}-port', ask(f'{PROTOCOLS[protocol][0]} 端口', old.ports.get(protocol, PROTOCOLS[protocol][1]))])
+    elif selection == '5':
+        args.append(ask('开启 on / 查看 status / 恢复 off', 'status'))
+    elif selection in ('6', '9'):
+        args.append(ask('备份文件路径', f'/root/sing-box-vps-{time.strftime("%Y%m%d-%H%M%S")}.json'))
+    elif selection == '8' and ask('更换订阅地址（输入 yes 确认）', 'no') != 'yes':
+        return 0
+    return dispatch(parser.parse_args(args), source)
+
+
+def dispatch(options, source):
+    command = options.command
+    if command == 'bbr':
+        set_bbr(options.action)
+        return 0
+    if command == 'install':
+        old = current_settings() if CURRENT.is_symlink() else None
+        base = read_backup(options.restore) if options.restore else old
+        if base is None and not options.non_interactive and sys.stdin.isatty():
+            prompt_install(options)
+        gid = prepare()
+        settings = options_to_settings(options, base, migrating=old is None and base is not None)
+        if settings != old or not all(is_active(service) for service in SERVICES):
+            apply(settings, old, gid)
+        install_manager(source)
+        if options.bbr:
+            try:
+                set_bbr('on')
+            except (DeployError, OSError, subprocess.SubprocessError) as error:
+                print(f'节点已部署，BBR 检查结果：{error}', file=sys.stderr)
+        show(settings)
+        if settings.publication == 'https' and response(settings).returncode:
+            print('证书签发完成后即可导入。放行 TCP 443，再运行 sing-box-vps status 检查。')
+        return 0
+    settings = current_settings()
+    if command == 'show':
+        show(settings)
+    elif command == 'status':
+        return 0 if status(settings) else 1
+    elif command == 'logs':
+        # The access log is disabled. Hide paths that contain the subscription token.
+        log = run('journalctl', '-u', SERVICES[0], '-u', SERVICES[1], '-n', '80', '--no-pager', capture=True)
+        print(re.sub(r'/s/[a-f0-9]{64}', '/s/[hidden]', log.stdout), end='')
+    elif command == 'backup':
+        backup(settings, options.path)
+    elif command == 'uninstall':
+        uninstall(settings, options)
+    elif command == 'upgrade':
+        upgrade()
+        install_manager(source)
+        print('升级完成。')
+    elif command == 'rollback':
+        if not PREVIOUS.is_symlink():
+            raise DeployError('没有可恢复的上一份配置。')
+        candidate = PREVIOUS.resolve()
+        old_settings = Settings(**json.loads((candidate / 'state.json').read_text())).validate()
+        if old_settings.token != settings.token:
+            old_settings = dataclasses.replace(old_settings, token=settings.token)
+            if old_settings != settings:
+                apply(old_settings, settings, ROOT.stat().st_gid)
+            show(old_settings)
+            return 0
+        check_ports(old_settings, settings)
+        validate_generation(candidate)
+        apply_generation(candidate)
+        show(old_settings)
+    elif command in ('configure', 'rotate-subscription'):
+        updated = (options_to_settings(options, settings) if command == 'configure'
+                   else dataclasses.replace(settings, token=secrets.token_hex(32)))
+        if updated != settings:
+            apply(updated, settings, ROOT.stat().st_gid)
+        show(updated)
+    return 0
+
+
+def main(source, arguments):
+    parser = parser_for_commands()
+    options = parser.parse_args(arguments)
+    try:
+        require_host()
+        with lock():
+            if options.command is not None:
+                return dispatch(options, source)
+            if CURRENT.is_symlink() and sys.stdin.isatty():
+                return menu(parser, source)
+            if CURRENT.is_symlink():
+                return dispatch(parser.parse_args(['show']), source)
+            return dispatch(parser.parse_args(['install']), source)
+    except (DeployError, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'错误：{error}', file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print('\n已退出。', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1], sys.argv[2:]))
