@@ -265,6 +265,66 @@ def sing_box_config(settings, config_dir):
             'outbounds': [{'type': 'direct', 'tag': 'direct'}], 'route': {'final': 'direct'}}
 
 
+# Domain suffixes are bundled with the profile so the proxy groups work on first import.
+SERVICE_DOMAINS = {
+    'AI 服务': ('openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com',
+               'anthropic.com', 'claude.ai', 'claudeusercontent.com', 'gemini.google.com',
+               'aistudio.google.com', 'generativelanguage.googleapis.com', 'grok.com', 'x.ai',
+               'perplexity.ai'),
+    'YouTube': ('youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
+                'youtube-nocookie.com', 'youtubei.googleapis.com'),
+    'Netflix': ('netflix.com', 'nflximg.com', 'nflximg.net', 'nflxvideo.net', 'nflxso.net', 'nflxext.com'),
+    'Disney+': ('disneyplus.com', 'disney-plus.net', 'disneystreaming.com', 'bamgrid.com', 'dssott.com'),
+    'Spotify': ('spotify.com', 'spoti.fi', 'scdn.co', 'spotifycdn.com'),
+    'Telegram': ('telegram.org', 't.me', 'telegra.ph', 'telegram.me', 'telegram.dog', 'telesco.pe'),
+    '国内站点': ('cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'qcloud.com', 'weixin.com', 'wechat.com',
+                'bilibili.com', 'bilivideo.com', 'hdslb.com', 'taobao.com', 'tmall.com', 'alipay.com',
+                'jd.com', 'jdcdn.com', '163.com', '126.net', 'youku.com', 'douyin.com', 'douyinvod.com',
+                'toutiao.com', 'zhihu.com', 'zhimg.com', 'aliyun.com', 'alibabacloud.com'),
+}
+# Telegram's published network ranges. https://core.telegram.org/resources/cidr.txt
+TELEGRAM_NETWORKS = (
+    '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22',
+    '91.108.12.0/22', '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22',
+    '185.76.151.0/24', '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48',
+    '2001:b28:f23c::/48', '2a0a:f280::/32',
+)
+LOCAL_NETWORKS = (
+    '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
+    '::1/128', 'fc00::/7', 'fe80::/10',
+)
+PROBE_URL = 'https://www.gstatic.com/generate_204'
+
+
+def ip_rules(networks, target):
+    return [f'{"IP-CIDR6" if ":" in network else "IP-CIDR"},{network},{target},no-resolve'
+            for network in networks]
+
+
+def clash_policy(proxies):
+    node_names = [proxy['name'] for proxy in proxies]
+    automatic = ['自动测速', '故障转移']
+    groups = [{'name': '节点选择', 'type': 'select', 'proxies': node_names + automatic + ['DIRECT']}]
+    probe = {'proxies': node_names, 'url': PROBE_URL, 'interval': 300, 'timeout': 5000, 'lazy': True}
+    groups.extend([
+        {'name': '自动测速', 'type': 'url-test', 'tolerance': 60, **probe},
+        {'name': '故障转移', 'type': 'fallback', **probe},
+    ])
+    standard_choices = ['节点选择', *automatic, *node_names, 'DIRECT']
+    rules = ['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT')]
+    for category, domains in SERVICE_DOMAINS.items():
+        choices = standard_choices
+        if category == '国内站点':
+            choices = ['DIRECT', *standard_choices[:-1]]
+        groups.append({'name': category, 'type': 'select', 'proxies': choices})
+        rules.extend(f'DOMAIN-SUFFIX,{domain},{category}' for domain in domains)
+        if category == 'Telegram':
+            rules.extend(ip_rules(TELEGRAM_NETWORKS, category))
+    groups.append({'name': '其他流量', 'type': 'select', 'proxies': standard_choices})
+    rules.append('MATCH,其他流量')
+    return groups, rules
+
+
 def clash_config(settings):
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(settings.certificate)).hexdigest()
     proxies = []
@@ -284,13 +344,18 @@ def clash_config(settings):
             password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
             proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
         proxies.append(proxy)
+    groups, rules = clash_policy(proxies)
     config = {'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning',
-              'proxies': proxies,
-              'proxy-groups': [{'name': '节点选择', 'type': 'select',
-                                'proxies': [proxy['name'] for proxy in proxies] + ['DIRECT']}],
-              'rules': ['MATCH,节点选择']}
-    # YAML permits JSON flow values. Quoting all values this way also avoids YAML injection.
-    return ''.join(f'{key}: {json.dumps(value, ensure_ascii=False)}\n' for key, value in config.items())
+              'proxies': proxies, 'proxy-groups': groups, 'rules': rules}
+    # YAML permits JSON flow values, including a mapping as each sequence item.
+    lines = []
+    for name, value in config.items():
+        if isinstance(value, list):
+            lines.append(f'{name}:')
+            lines.extend(f'  - {json.dumps(item, ensure_ascii=False)}' for item in value)
+        else:
+            lines.append(f'{name}: {json.dumps(value, ensure_ascii=False)}')
+    return '\n'.join(lines) + '\n'
 
 
 def caddy_config(settings, config_dir):
@@ -814,7 +879,10 @@ def options_to_settings(options, base=None, migrating=False):
 
 
 def outdated_generation(settings, generation):
-    return (generation / 'Caddyfile').read_text() != caddy_config(settings, generation)
+    return (
+        (generation / 'Caddyfile').read_text(encoding='utf-8') != caddy_config(settings, generation)
+        or (generation / 'public' / 'clash.yaml').read_text(encoding='utf-8') != clash_config(settings)
+    )
 
 
 def install_manager(source):

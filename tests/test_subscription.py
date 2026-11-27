@@ -59,6 +59,38 @@ class SubscriptionChecks(unittest.TestCase):
         self.assertEqual(updated.hy2_password, old.hy2_password)
         self.assertEqual(updated.credential, old.credential)
 
+    def test_policy_groups_resolve_their_targets_and_preserve_default_node(self):
+        nodes = [{'name': f'Test {protocol}'} for protocol in manager.PROTOCOLS]
+        names = [node['name'] for node in nodes]
+        groups, rules = manager.clash_policy(nodes)
+        by_name = {group['name']: group for group in groups}
+        self.assertEqual(len(by_name), len(groups))
+        self.assertEqual(by_name['节点选择']['proxies'][:len(names)], names)
+        self.assertEqual(by_name['自动测速']['type'], 'url-test')
+        self.assertEqual(by_name['故障转移']['type'], 'fallback')
+        self.assertEqual(by_name['国内站点']['proxies'][0], 'DIRECT')
+        self.assertEqual(by_name['其他流量']['proxies'][0], '节点选择')
+        destinations = set(by_name) | set(names) | {'DIRECT'}
+        for group in groups:
+            self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
+        self.assertIn('DOMAIN-SUFFIX,chatgpt.com,AI 服务', rules)
+        self.assertIn('DOMAIN-SUFFIX,googlevideo.com,YouTube', rules)
+        self.assertIn('IP-CIDR,149.154.160.0/20,Telegram,no-resolve', rules)
+        self.assertIn('DOMAIN-SUFFIX,cn,国内站点', rules)
+        self.assertEqual(rules[-1], 'MATCH,其他流量')
+
+    def test_existing_yaml_is_regenerated_at_the_same_address(self):
+        directory = self.base / 'regenerate'
+        directory.mkdir()
+        manager.write_generation(self.settings, directory, None)
+        url = manager.subscription_url(self.settings)
+        self.assertFalse(manager.outdated_generation(self.settings, directory))
+        manager.atomic_write(directory / 'public' / 'clash.yaml', 'rules: ["MATCH,节点选择"]\n')
+        self.assertTrue(manager.outdated_generation(self.settings, directory))
+        manager.write_generation(self.settings, directory, None)
+        self.assertFalse(manager.outdated_generation(self.settings, directory))
+        self.assertEqual(manager.subscription_url(self.settings), url)
+
     def test_engines_can_load_all_protocols(self):
         directory = self.base / 'engines'
         directory.mkdir()

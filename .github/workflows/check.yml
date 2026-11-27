@@ -60,12 +60,14 @@ jobs:
       - name: Test live forwarding for all four nodes
         shell: bash
         run: |
-          printf '\nexternal-controller: 127.0.0.1:19091\n' >> "$RUNNER_TEMP/clash.yaml"
+          # The loopback test target must reach sing-box. Production rules route LAN addresses directly.
+          sed '/^rules:$/,$d' "$RUNNER_TEMP/clash.yaml" > "$RUNNER_TEMP/forwarding.yaml"
+          printf '%s\n' 'rules:' '  - "MATCH,节点选择"' 'external-controller: 127.0.0.1:19091' >> "$RUNNER_TEMP/forwarding.yaml"
           mkdir -p "$RUNNER_TEMP/target"
           printf '%s' 'proxy forwarding verified' > "$RUNNER_TEMP/target/index.html"
           python3 -m http.server 19090 --bind 127.0.0.1 --directory "$RUNNER_TEMP/target" > "$RUNNER_TEMP/target.log" 2>&1 &
           target_pid=$!
-          "$RUNNER_TEMP/tools/mihomo" -f "$RUNNER_TEMP/clash.yaml" -d "$RUNNER_TEMP/tools" > "$RUNNER_TEMP/mihomo.log" 2>&1 &
+          "$RUNNER_TEMP/tools/mihomo" -f "$RUNNER_TEMP/forwarding.yaml" -d "$RUNNER_TEMP/tools" > "$RUNNER_TEMP/mihomo.log" 2>&1 &
           proxy_pid=$!
           trap 'kill "$target_pid" "$proxy_pid" 2>/dev/null || true' EXIT
           group='http://127.0.0.1:19091/proxies/%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9'

@@ -39,6 +39,13 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 复制安装完成后输出的 `/api/v1/client/subscribe?token=…&flag=meta` URL，粘贴到 Clash Verge Rev 的「订阅」或 Clash Meta 客户端的远程配置导入，然后启用。已有的 `/s/…/clash.yaml` 订阅也可以继续刷新。VPS 配置有变化时，点击「更新」，也可以在客户端设置定时刷新。 [Clash Verge Rev 订阅文档](https://www.clashverge.dev/guide/profile.html)
 
+### Clash 策略组
+
+- **节点选择**可手动指定协议，或切换到**自动测速**（按延迟选节点）和**故障转移**（按列表顺序选可用节点）。
+- **AI 服务、YouTube、Netflix、Disney+、Spotify 和 Telegram**各自可选节点，默认跟随「节点选择」。
+- **国内站点**默认直连，匹配常见国内域名和 `.cn`。局域网地址直接访问，其余流量进入「其他流量」并默认跟随「节点选择」。
+- 分组规则随订阅下发。当前 VPS 上的各节点使用同一台服务器的不同协议。
+
 ## 日常管理
 
 运行 `sudo sing-box-vps` 打开中文菜单，也可以直接执行以下命令。
