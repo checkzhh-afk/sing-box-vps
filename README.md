@@ -2,15 +2,16 @@
 
 在 Debian 或 Ubuntu VPS 上安装 sing-box，并生成可直接导入 Clash Verge Rev / Clash Meta（Mihomo）的完整远程订阅。每台 VPS 独立生成凭据。修改节点时，Clash 刷新原链接即可。
 
-## 一行安装
+## 安装
 
 适用于有公网入口、使用 systemd 的 Debian 或 Ubuntu，支持 amd64 和 arm64。通过 SSH 登录 VPS，在宿主机上运行。
 
 ```bash
-(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl --proto '=https' -fsSL https://github.com/checkzhh-afk/sing-box-vps/releases/download/v0.1.0/sing-box-vps.sh -o "$f" && sudo bash "$f" install)
+curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/download/sing-box-vps.sh
+sudo bash sb.sh install
 ```
 
-全自动安装时，在同一行末尾把 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
 
 | 选项 | 用法 |
 |---|---|
