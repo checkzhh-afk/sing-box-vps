@@ -45,6 +45,20 @@ class SubscriptionChecks(unittest.TestCase):
         return subprocess.run([str(self.tools[engine]), *map(str, args)], encoding='utf-8', errors='replace',
                               text=True, capture_output=True, timeout=25, check=True, env=self.env).stdout
 
+    def test_legacy_settings_gain_a_stable_tuic_identity(self):
+        state = dataclasses.asdict(self.settings)
+        state.pop('tuic_uuid')
+        state.pop('tuic_password')
+        del state['ports']['tuic']
+        old = manager.Settings(**state).validate()
+        options = manager.parser_for_commands().parse_args(['configure', '--protocols', 'reality,hysteria2,anytls,tuic'])
+        updated = manager.options_to_settings(options, old)
+        self.assertEqual(updated.ports['tuic'], 14446)
+        self.assertEqual(manager.options_to_settings(options, updated), updated)
+        self.assertEqual(manager.subscription_url(old), manager.subscription_url(updated))
+        self.assertEqual(updated.hy2_password, old.hy2_password)
+        self.assertEqual(updated.credential, old.credential)
+
     def test_engines_can_load_all_protocols(self):
         directory = self.base / 'engines'
         directory.mkdir()
@@ -86,12 +100,18 @@ class SubscriptionChecks(unittest.TestCase):
             manager.atomic_write(directory / 'public' / 'clash.yaml', manager.clash_config(after))
             with self.http.open(url, timeout=2) as reply:
                 self.assertEqual(reply.read().decode(), manager.clash_config(after))
+            legacy = manager.subscription_origin(before) + manager.legacy_subscription_path(before)
+            with self.http.open(legacy, timeout=2) as reply:
+                self.assertEqual(reply.read().decode(), manager.clash_config(after))
             self.assert_missing(url.replace(before.token, '0' * 64))
+            self.assert_missing(url.replace('flag=meta', 'flag=invalid'))
+            self.assert_missing(url.split('?', 1)[0])
             self.assert_missing(f'http://127.0.0.1:{port}/clash.yaml')
         rotated = option_list(after, token='1' * 64)
         manager.write_generation(rotated, directory, None)
         with self.start_caddy(directory):
             self.assert_missing(url)
+            self.assert_missing(legacy)
             with self.http.open(manager.subscription_url(rotated), timeout=2) as reply:
                 self.assertEqual(reply.read().decode(), manager.clash_config(after))
 

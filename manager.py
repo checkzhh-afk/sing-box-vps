@@ -32,7 +32,9 @@ USER = 'sing-box-vps'
 SERVICES = ['sing-box-vps.service', 'sing-box-vps-subscription.service']
 PROTOCOLS = {'reality': ('REALITY', 14443, 'tcp'),
              'hysteria2': ('Hysteria2', 14444, 'udp'),
-             'anytls': ('AnyTLS', 14445, 'tcp')}
+             'anytls': ('AnyTLS', 14445, 'tcp'),
+             'tuic': ('TUIC v5', 14446, 'udp')}
+META_SUBSCRIBE = '/api/v1/client/subscribe'
 ACME = 'https://acme-v02.api.letsencrypt.org/directory'
 VERSIONS = {
     'sing-box': ('SagerNet/sing-box', '1.14.5', 'sing-box-{version}-linux-{arch}.tar.gz', {
@@ -142,6 +144,8 @@ class Settings:
     reality_short_id: str
     certificate: str
     certificate_key: str
+    tuic_uuid: str = ''
+    tuic_password: str = ''
 
     def validate(self):
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 60 or any(
@@ -153,7 +157,7 @@ class Settings:
         if self.publication not in ('http', 'https'):
             raise DeployError('订阅服务类型无效。')
         if not isinstance(self.ports, dict) or not self.ports or self.ports.keys() - PROTOCOLS.keys():
-            raise DeployError('请选择 reality、hysteria2 或 anytls 中至少一个协议。')
+            raise DeployError('请选择 reality、hysteria2、anytls 或 tuic 中至少一个协议。')
         all_ports = [self.subscription_port, *self.ports.values()]
         if any(type(port) is not int or not 1 <= port <= 65535 for port in all_ports):
             raise DeployError('端口须在 1 至 65535 之间。')
@@ -178,6 +182,14 @@ class Settings:
             value = getattr(self, field)
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 raise DeployError(f'配置里的 {field} 格式无效。')
+        if 'tuic' in self.ports or self.tuic_uuid or self.tuic_password:
+            try:
+                valid_tuic_uuid = str(uuid.UUID(self.tuic_uuid)) == self.tuic_uuid
+            except (ValueError, TypeError, AttributeError):
+                valid_tuic_uuid = False
+            if not valid_tuic_uuid or not isinstance(self.tuic_password, str) or not re.fullmatch(
+                    r'[A-Za-z0-9_-]{43}', self.tuic_password):
+                raise DeployError('配置里的 TUIC UUID 或密码格式无效。')
         if not all(isinstance(pem, str) for pem in (self.certificate, self.certificate_key)):
             raise DeployError('节点证书格式无效。')
         try:
@@ -202,17 +214,25 @@ def make_credentials(binary, directory):
             'hy2_password': secrets.token_urlsafe(32), 'anytls_password': secrets.token_urlsafe(32),
             'reality_private': keys['privatekey'], 'reality_public': keys['publickey'],
             'reality_short_id': secrets.token_hex(8), 'certificate': certificate.read_text(),
-            'certificate_key': key.read_text()}
+            'certificate_key': key.read_text(), **new_tuic_credentials()}
 
 
-def subscription_path(settings):
+def new_tuic_credentials():
+    return {'tuic_uuid': str(uuid.uuid4()), 'tuic_password': secrets.token_urlsafe(32)}
+
+
+def legacy_subscription_path(settings):
     return f'/s/{settings.token}/clash.yaml'
 
 
-def subscription_url(settings):
+def subscription_origin(settings):
     default_port = 443 if settings.publication == 'https' else 80
     port = f':{settings.subscription_port}' if settings.subscription_port != default_port else ''
-    return f'{settings.publication}://{host_literal(settings.subscription_host)}{port}{subscription_path(settings)}'
+    return f'{settings.publication}://{host_literal(settings.subscription_host)}{port}'
+
+
+def subscription_url(settings):
+    return f'{subscription_origin(settings)}{META_SUBSCRIBE}?token={settings.token}&flag=meta'
 
 
 def enabled_protocols(settings):
@@ -236,6 +256,10 @@ def sing_box_config(settings, config_dir):
             base.update(type=protocol, users=[{'password': settings.hy2_password}], tls=tls)
         elif protocol == 'anytls':
             base.update(type=protocol, users=[{'password': settings.anytls_password}], tls=tls)
+        elif protocol == 'tuic':
+            tls['alpn'] = ['h3']
+            base.update(type=protocol, users=[{'uuid': settings.tuic_uuid, 'password': settings.tuic_password}],
+                        congestion_control='cubic', tls=tls)
         inbounds.append(base)
     return {'log': {'level': 'warn', 'timestamp': True}, 'inbounds': inbounds,
             'outbounds': [{'type': 'direct', 'tag': 'direct'}], 'route': {'final': 'direct'}}
@@ -252,6 +276,10 @@ def clash_config(settings):
                          network='tcp', tls=True, servername=settings.reality_server,
                          **{'client-fingerprint': 'chrome', 'reality-opts': {
                              'public-key': settings.reality_public, 'short-id': settings.reality_short_id}})
+        elif protocol == 'tuic':
+            proxy.update(type=protocol, uuid=settings.tuic_uuid, password=settings.tuic_password,
+                         sni='node.internal', fingerprint=fingerprint, alpn=['h3'],
+                         **{'congestion-controller': 'cubic', 'udp-relay-mode': 'native'})
         else:
             password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
             proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
@@ -286,7 +314,10 @@ def caddy_config(settings, config_dir):
             '    servers {\n        protocols h1 h2\n    }\n'
             f'    skip_install_trust\n{default_sni}}}\n'
             f'{address} {{\n{tls}'
-            f'    @subscription path {subscription_path(settings)}\n'
+            '    @subscription expression `'
+            f"path('{legacy_subscription_path(settings)}') || "
+            f"(path('{META_SUBSCRIBE}') && query({{'token':'{settings.token}','flag':'meta'}}))"
+            '`\n'
             '    handle @subscription {\n'
             '        rewrite * /clash.yaml\n'
             f'        root * {json.dumps((config_dir / "public").as_posix())}\n'
@@ -507,9 +538,7 @@ def apply(settings, old, gid):
 def response(settings, path=None):
     host = host_literal(settings.subscription_host)
     port = settings.subscription_port
-    url = subscription_url(settings)
-    if path is not None:
-        url = url.replace(subscription_path(settings), path)
+    url = subscription_url(settings) if path is None else subscription_origin(settings) + path
     return run('curl', '--noproxy', '*', '-fsS', '--max-time', '4', '--connect-to',
                f'{host}:{port}:127.0.0.1:{port}', url, capture=True, allow_failure=True, timeout=7)
 
@@ -694,7 +723,7 @@ def set_options(parser):
     parser.add_argument('--host', help='节点公网 IP 或域名，首次安装时自动检测')
     parser.add_argument('--subscription-host', help='订阅域名或订阅公网 IP')
     parser.add_argument('--name', help='Clash 节点名称前缀')
-    parser.add_argument('--protocols', help='逗号分隔，例如 reality,hysteria2,anytls')
+    parser.add_argument('--protocols', help='逗号分隔，例如 reality,hysteria2,anytls,tuic')
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument('--http', dest='publication', action='store_const', const='http')
     transport.add_argument('--https', dest='publication', action='store_const', const='https')
@@ -733,7 +762,7 @@ def ask(label, default):
 
 def prompt_install(options):
     if options.protocols is None:
-        options.protocols = ask('协议（逗号分隔，可加 anytls）', 'reality,hysteria2')
+        options.protocols = ask('协议（逗号分隔，可加 anytls 或 tuic）', 'reality,hysteria2')
     if options.subscription_host is None:
         options.subscription_host = ask('订阅域名，回车使用公网 IP', '') or None
     if options.publication is None:
@@ -770,7 +799,7 @@ def options_to_settings(options, base=None, migrating=False):
     selected = options.protocols.split(',') if options.protocols is not None else list(base.ports)
     selected = [protocol.strip().lower() for protocol in selected]
     if set(selected) - set(PROTOCOLS):
-        raise DeployError('协议可选 reality、hysteria2、anytls。')
+        raise DeployError('协议可选 reality、hysteria2、anytls、tuic。')
     ports = {}
     for protocol in PROTOCOLS:
         explicit = getattr(options, protocol + '_port')
@@ -778,9 +807,14 @@ def options_to_settings(options, base=None, migrating=False):
             ports[protocol] = explicit if explicit is not None else base.ports.get(protocol, PROTOCOLS[protocol][1])
         elif explicit is not None:
             raise DeployError(f'{protocol} 已禁用，不能设置它的端口。')
+    new_credentials = new_tuic_credentials() if 'tuic' in ports and not base.tuic_uuid else {}
     return dataclasses.replace(base, name=options.name or base.name, host=host, subscription_host=subscription_host,
                                publication=publication, subscription_port=subscription_port, ports=ports,
-                               reality_server=options.reality_server or base.reality_server).validate()
+                               reality_server=options.reality_server or base.reality_server, **new_credentials).validate()
+
+
+def outdated_generation(settings, generation):
+    return (generation / 'Caddyfile').read_text() != caddy_config(settings, generation)
 
 
 def install_manager(source):
@@ -854,7 +888,8 @@ def dispatch(options, source):
             prompt_install(options)
         gid = prepare()
         settings = options_to_settings(options, base, migrating=old is None and base is not None)
-        if settings != old or not all(is_active(service) for service in SERVICES):
+        if (settings != old or outdated_generation(settings, CURRENT.resolve())
+                or not all(is_active(service) for service in SERVICES)):
             apply(settings, old, gid)
         install_manager(source)
         if options.bbr:
@@ -874,13 +909,15 @@ def dispatch(options, source):
     elif command == 'logs':
         # The access log is disabled. Hide paths that contain the subscription token.
         log = run('journalctl', '-u', SERVICES[0], '-u', SERVICES[1], '-n', '80', '--no-pager', capture=True)
-        print(re.sub(r'/s/[a-f0-9]{64}', '/s/[hidden]', log.stdout), end='')
+        print(re.sub(r'(/s/|token(?:=|%3[Dd]))[a-f0-9]{64}', r'\1[hidden]', log.stdout), end='')
     elif command == 'backup':
         backup(settings, options.path)
     elif command == 'uninstall':
         uninstall(settings, options)
     elif command == 'upgrade':
         upgrade()
+        if outdated_generation(settings, CURRENT.resolve()):
+            apply(settings, settings, ROOT.stat().st_gid)
         install_manager(source)
         print('升级完成。')
     elif command == 'rollback':
@@ -894,14 +931,17 @@ def dispatch(options, source):
                 apply(old_settings, settings, ROOT.stat().st_gid)
             show(old_settings)
             return 0
-        check_ports(old_settings, settings)
-        validate_generation(candidate)
-        apply_generation(candidate)
+        if outdated_generation(old_settings, candidate):
+            apply(old_settings, settings, ROOT.stat().st_gid)
+        else:
+            check_ports(old_settings, settings)
+            validate_generation(candidate)
+            apply_generation(candidate)
         show(old_settings)
     elif command in ('configure', 'rotate-subscription'):
         updated = (options_to_settings(options, settings) if command == 'configure'
                    else dataclasses.replace(settings, token=secrets.token_hex(32)))
-        if updated != settings:
+        if updated != settings or outdated_generation(updated, CURRENT.resolve()):
             apply(updated, settings, ROOT.stat().st_gid)
         show(updated)
     return 0

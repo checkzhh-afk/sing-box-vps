@@ -11,15 +11,15 @@ curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/d
 sudo bash sb.sh install
 ```
 
-两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2，可选 AnyTLS 与 TUIC v5。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
 
 | 选项 | 用法 |
 |---|---|
 | `--host` | 指定给节点客户端使用的 IP 或域名，默认检测公网 IP |
 | `--subscription-host` | 指定订阅域名或公网 IP，默认沿用节点地址 |
-| `--protocols reality,hysteria2,anytls` | 自选协议，以逗号分隔 |
+| `--protocols reality,hysteria2,anytls,tuic` | 自选协议，以逗号分隔 |
 | `--name` | 自定义 Clash 节点名称前缀，默认使用主机名 |
-| `--reality-port`、`--hysteria2-port`、`--anytls-port` | 自定义节点端口 |
+| `--reality-port`、`--hysteria2-port`、`--anytls-port`、`--tuic-port` | 自定义节点端口 |
 | `--bbr` | 部署成功后启用 BBR + `fq` |
 | `--http` | 在可达端口托管 HTTP 订阅，默认 TCP 18080，也可用 `--subscription-port` 指定 |
 
@@ -30,13 +30,14 @@ sudo bash sb.sh install
 | VLESS + REALITY | TCP 14443 |
 | Hysteria2 | UDP 14444 |
 | AnyTLS（可选） | TCP 14445 |
+| TUIC v5（可选） | UDP 14446 |
 | HTTPS 订阅 | TCP 443 |
 
 HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sing-box-vps status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 
 ## 在 Clash 中使用
 
-复制安装完成后输出的 `.../clash.yaml` URL，粘贴到 Clash Verge Rev 的「订阅」或 Clash Meta 客户端的远程配置导入，然后启用。VPS 配置有变化时，点击「更新」，也可以在客户端设置定时刷新。 [Clash Verge Rev 订阅文档](https://www.clashverge.dev/guide/profile.html)
+复制安装完成后输出的 `/api/v1/client/subscribe?token=…&flag=meta` URL，粘贴到 Clash Verge Rev 的「订阅」或 Clash Meta 客户端的远程配置导入，然后启用。已有的 `/s/…/clash.yaml` 订阅也可以继续刷新。VPS 配置有变化时，点击「更新」，也可以在客户端设置定时刷新。 [Clash Verge Rev 订阅文档](https://www.clashverge.dev/guide/profile.html)
 
 ## 日常管理
 
@@ -47,7 +48,7 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 | `sudo sing-box-vps show` | 查看订阅 URL、协议和端口 |
 | `sudo sing-box-vps status` | 检查服务、监听端口、订阅响应和 HTTPS 证书 |
 | `sudo sing-box-vps logs` | 查看两个服务的近期日志 |
-| `sudo sing-box-vps configure --protocols reality,hysteria2,anytls` | 更新节点及订阅内容 |
+| `sudo sing-box-vps configure --protocols reality,hysteria2,anytls,tuic` | 更新节点及订阅内容 |
 | `sudo sing-box-vps bbr on` / `status` / `off` | 开启、查看或还原 BBR 与队列设置 |
 | `sudo sing-box-vps backup /root/sing-box-vps-backup.json` | 备份节点身份、端口、证书和订阅令牌 |
 | `sudo sing-box-vps rollback` | 恢复上一份可用配置，保留当前订阅令牌 |

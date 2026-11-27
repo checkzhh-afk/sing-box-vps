@@ -22,7 +22,7 @@ jobs:
         shell: bash
         run: |
           umask 077
-          sudo bash dist/sing-box-vps.sh install --non-interactive --protocols reality,hysteria2,anytls --http --host 127.0.0.1 > "$RUNNER_TEMP/install"
+          sudo bash dist/sing-box-vps.sh install --non-interactive --protocols reality,hysteria2,anytls,tuic --http --host 127.0.0.1 > "$RUNNER_TEMP/install"
           sudo sing-box-vps status
           url=$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/install")
           test -n "$url"
@@ -57,7 +57,7 @@ jobs:
           chmod +x "$tools/mihomo"
           SB_VPS_TEST_TOOLS="$tools" python3 -m unittest discover -s tests -v
           "$tools/mihomo" -t -f "$RUNNER_TEMP/clash.yaml" -d "$tools"
-      - name: Test live forwarding for all three nodes
+      - name: Test live forwarding for all four nodes
         shell: bash
         run: |
           printf '\nexternal-controller: 127.0.0.1:19091\n' >> "$RUNNER_TEMP/clash.yaml"
@@ -70,7 +70,7 @@ jobs:
           trap 'kill "$target_pid" "$proxy_pid" 2>/dev/null || true' EXIT
           group='http://127.0.0.1:19091/proxies/%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9'
           curl --retry 8 --retry-connrefused --retry-delay 1 -fsS "$group" > /dev/null
-          for name in REALITY Hysteria2 AnyTLS; do
+          for name in REALITY Hysteria2 AnyTLS 'TUIC v5'; do
             curl -fsS -X PUT -H 'Content-Type: application/json' -d "{\"name\":\"Refresh test $name\"}" "$group"
             body=$(curl --noproxy '' -fsS --max-time 12 --proxy http://127.0.0.1:7890 http://127.0.0.1:19090/)
             test "$body" = 'proxy forwarding verified'
