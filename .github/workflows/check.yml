@@ -18,12 +18,20 @@ jobs:
           python3 build.py
           bash -n dist/sing-box-vps.sh
           sudo bash dist/sing-box-vps.sh --help
+      - name: Check installation defaults and prompts
+        run: python3 -m unittest discover -s tests -p test_install_defaults.py -v
       - name: Install and check the live subscription
         shell: bash
         run: |
           umask 077
-          sudo bash dist/sing-box-vps.sh install --non-interactive --protocols reality,hysteria2,anytls,tuic --http --host 127.0.0.1 > "$RUNNER_TEMP/install"
+          sudo bash dist/sing-box-vps.sh install --non-interactive --http --host 127.0.0.1 > "$RUNNER_TEMP/install"
+          test "$(readlink /usr/local/sbin/sbv)" = /usr/local/sbin/sing-box-vps
+          sudo sbv status
           sudo sing-box-vps status
+          if sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
+            test "$(sysctl -n net.ipv4.tcp_congestion_control)" = bbr
+            test "$(sysctl -n net.core.default_qdisc)" = fq
+          fi
           url=$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/install")
           test -n "$url"
           echo "::add-mask::$url"
@@ -31,19 +39,19 @@ jobs:
           sudo bash dist/sing-box-vps.sh install --non-interactive > "$RUNNER_TEMP/reinstall"
           test "$url" = "$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/reinstall")"
           curl -fsS "$url" | cmp -s - "$RUNNER_TEMP/first.yaml"
-          sudo sing-box-vps configure --name 'Refresh test' > "$RUNNER_TEMP/configure"
+          sudo sbv configure --name 'Refresh test' > "$RUNNER_TEMP/configure"
           test "$url" = "$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/configure")"
           curl -fsS "$url" > "$RUNNER_TEMP/clash.yaml"
           grep -Fq 'Refresh test' "$RUNNER_TEMP/clash.yaml"
-          sudo sing-box-vps rotate-subscription > "$RUNNER_TEMP/rotate"
+          sudo sbv rotate-subscription > "$RUNNER_TEMP/rotate"
           rotated=$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/rotate")
           echo "::add-mask::$rotated"
           test "$rotated" != "$url"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 404
           curl -fsS "$rotated" | cmp -s - "$RUNNER_TEMP/clash.yaml"
-          sudo sing-box-vps rollback > "$RUNNER_TEMP/rollback"
+          sudo sbv rollback > "$RUNNER_TEMP/rollback"
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 404
-          sudo sing-box-vps backup "$RUNNER_TEMP/backup.json"
+          sudo sbv backup "$RUNNER_TEMP/backup.json"
           test "$(sudo stat -c '%a' "$RUNNER_TEMP/backup.json")" = 600
       - name: Check with real sing-box, Caddy and Mihomo
         shell: bash
@@ -78,3 +86,9 @@ jobs:
             test "$body" = 'proxy forwarding verified'
             printf '%s forwarding verified\n' "$name"
           done
+      - name: Uninstall and remove both management commands
+        run: |
+          sudo sbv uninstall --yes --backup "$RUNNER_TEMP/uninstall-backup.json"
+          test ! -e /usr/local/sbin/sbv
+          test ! -L /usr/local/sbin/sbv
+          test ! -e /usr/local/sbin/sing-box-vps

@@ -11,7 +11,7 @@ curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/d
 sudo bash sb.sh install
 ```
 
-两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY 和 Hysteria2，可选 AnyTLS 与 TUIC v5。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY、Hysteria2、AnyTLS 和 TUIC v5 全部四种协议。交互安装时会列出序号，回车保留全部；输入 `3 4` 或 `3,4` 可排除 AnyTLS 和 TUIC v5，至少保留一种协议。BBR + fq 默认开启，提示时输入 `n` 可跳过。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
 
 | 选项 | 用法 |
 |---|---|
@@ -20,7 +20,7 @@ sudo bash sb.sh install
 | `--protocols reality,hysteria2,anytls,tuic` | 自选协议，以逗号分隔 |
 | `--name` | 自定义 Clash 节点名称前缀，默认使用主机名 |
 | `--reality-port`、`--hysteria2-port`、`--anytls-port`、`--tuic-port` | 自定义节点端口 |
-| `--bbr` | 部署成功后启用 BBR + `fq` |
+| `--bbr` / `--no-bbr` | 默认在部署成功后启用 BBR + `fq`；`--no-bbr` 跳过设置并保留系统当前状态 |
 | `--http` | 在可达端口托管 HTTP 订阅，默认 TCP 18080，也可用 `--subscription-port` 指定 |
 
 默认端口如下。请按安装输出在 VPS 云安全组放行对应端口。
@@ -29,11 +29,11 @@ sudo bash sb.sh install
 |---|---|
 | VLESS + REALITY | TCP 14443 |
 | Hysteria2 | UDP 14444 |
-| AnyTLS（可选） | TCP 14445 |
-| TUIC v5（可选） | UDP 14446 |
+| AnyTLS | TCP 14445 |
+| TUIC v5 | UDP 14446 |
 | HTTPS 订阅 | TCP 443 |
 
-HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sing-box-vps status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
+HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sbv status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 
 ## 在 Clash 中使用
 
@@ -48,23 +48,23 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 ## 日常管理
 
-运行 `sudo sing-box-vps` 打开中文菜单，也可以直接执行以下命令。
+运行 `sudo sbv` 打开中文菜单；root 用户直接输入 `sbv`。原命令 `sing-box-vps` 继续兼容，也可以直接执行以下命令。
 
 | 命令 | 功能 |
 |---|---|
-| `sudo sing-box-vps show` | 查看订阅 URL、协议和端口 |
-| `sudo sing-box-vps status` | 检查服务、监听端口、订阅响应和 HTTPS 证书 |
-| `sudo sing-box-vps logs` | 查看两个服务的近期日志 |
-| `sudo sing-box-vps configure --protocols reality,hysteria2,anytls,tuic` | 更新节点及订阅内容 |
-| `sudo sing-box-vps bbr on` / `status` / `off` | 开启、查看或还原 BBR 与队列设置 |
-| `sudo sing-box-vps backup /root/sing-box-vps-backup.json` | 备份节点身份、端口、证书和订阅令牌 |
-| `sudo sing-box-vps rollback` | 恢复上一份可用配置，保留当前订阅令牌 |
-| `sudo sing-box-vps rotate-subscription` | 换订阅令牌，旧链接立即失效 |
-| `sudo sing-box-vps uninstall` | 备份后卸载受管服务 |
+| `sudo sbv show` | 查看订阅 URL、协议和端口 |
+| `sudo sbv status` | 检查服务、监听端口、订阅响应和 HTTPS 证书 |
+| `sudo sbv logs` | 查看两个服务的近期日志 |
+| `sudo sbv configure --protocols reality,hysteria2,anytls,tuic` | 更新节点及订阅内容 |
+| `sudo sbv bbr on` / `status` / `off` | 开启、查看或还原 BBR 与队列设置 |
+| `sudo sbv backup /root/sing-box-vps-backup.json` | 备份节点身份、端口、证书和订阅令牌 |
+| `sudo sbv rollback` | 恢复上一份可用配置，保留当前订阅令牌 |
+| `sudo sbv rotate-subscription` | 换订阅令牌，旧链接立即失效 |
+| `sudo sbv uninstall` | 备份后卸载受管服务 |
 
-同一台 VPS 重跑安装会沿用原凭据和链接。换机时，把备份传到新 VPS，再使用 `sudo bash ./sing-box-vps.sh install --restore /root/sing-box-vps-backup.json --host 新VPS的公网IP`。如果原订阅使用域名，把域名指向新机后可继续使用旧链接。如果原订阅使用 IP，迁移后重新导入脚本输出的链接。
+同一台 VPS 重跑安装会沿用原协议选择、凭据和链接，不会自动补装已排除的协议。默认会尝试开启 BBR + fq，使用 `--no-bbr` 可跳过；内核不支持 BBR 时会提示原因，已安装节点仍保留。换机时，把备份传到新 VPS，再使用 `sudo bash ./sing-box-vps.sh install --restore /root/sing-box-vps-backup.json --host 新VPS的公网IP`。如果原订阅使用域名，把域名指向新机后可继续使用旧链接。如果原订阅使用 IP，迁移后重新导入脚本输出的链接。
 
-升级时用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
+已有安装下载新版脚本后执行 `sudo bash sb.sh install`，即可添加 `sbv` 快捷命令并按默认设置尝试开启 BBR，同时保留现有节点和订阅。只更新程序和管理命令时，可用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
 
 ## 构建和验证
 

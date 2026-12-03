@@ -25,6 +25,7 @@ import uuid
 ROOT = Path('/var/lib/sing-box-vps')
 BIN = Path('/usr/local/lib/sing-box-vps')
 COMMAND = Path('/usr/local/sbin/sing-box-vps')
+SHORT_COMMAND = Path('/usr/local/sbin/sbv')
 UNIT_DIR = Path('/etc/systemd/system')
 CURRENT = ROOT / 'current'
 PREVIOUS = ROOT / 'previous'
@@ -617,6 +618,7 @@ def show(settings):
     print(f'  TCP {settings.subscription_port}  {settings.publication.upper()} 订阅')
     if settings.publication == 'http':
         print('HTTP 订阅含有节点凭据，下载过程使用明文。')
+    print('\n管理菜单：sudo sbv（root 用户直接输入 sbv）')
 
 
 def status(settings):
@@ -799,12 +801,16 @@ def set_options(parser):
 
 
 def parser_for_commands():
-    parser = argparse.ArgumentParser(prog='sing-box-vps', description='部署 sing-box 并生成 Clash 远程订阅。')
+    parser = argparse.ArgumentParser(prog='sbv', description='部署 sing-box 并生成 Clash 远程订阅。')
     commands = parser.add_subparsers(dest='command')
     install = commands.add_parser('install', help='安装或恢复已有部署')
     set_options(install)
     install.add_argument('--restore', metavar='FILE', help='从受信任的备份文件恢复部署')
-    install.add_argument('--bbr', action='store_true', help='安装成功后开启 BBR + fq')
+    bbr = install.add_mutually_exclusive_group()
+    bbr.add_argument('--bbr', dest='bbr', action='store_true', default=None,
+                     help='安装成功后开启 BBR + fq（默认开启）')
+    bbr.add_argument('--no-bbr', dest='bbr', action='store_false',
+                     help='跳过 BBR + fq 设置，保留系统当前设置')
     install.add_argument('--non-interactive', action='store_true', help='使用参数和默认值，无需回答问题')
     set_options(commands.add_parser('configure', help='修改协议、地址、名称或端口'))
     commands.add_parser('show', help='显示 Clash 订阅和端口')
@@ -825,15 +831,40 @@ def ask(label, default):
     return input(f'{label} [{default}] ').strip() or default
 
 
+def prompt_protocols():
+    choices = {str(index): protocol for index, protocol in enumerate(PROTOCOLS, 1)}
+    print('默认安装以下全部协议：')
+    for number, protocol in choices.items():
+        name, port, transport = PROTOCOLS[protocol]
+        print(f'  {number}. {name}  {transport.upper()} {port}')
+    while True:
+        excluded = input('输入不安装的协议序号（如 3 4 或 3,4），回车安装全部：').strip()
+        numbers = set(re.split(r'[\s,，]+', excluded)) if excluded else set()
+        if numbers - choices.keys():
+            print('序号无效，请输入 1 至 4，可用空格或逗号分隔。')
+            continue
+        selected = [protocol for number, protocol in choices.items() if number not in numbers]
+        if not selected:
+            print('至少保留一个协议，请重新输入要排除的序号。')
+            continue
+        print('将安装：' + '、'.join(PROTOCOLS[protocol][0] for protocol in selected))
+        return ','.join(selected)
+
+
 def prompt_install(options):
     if options.protocols is None:
-        options.protocols = ask('协议（逗号分隔，可加 anytls 或 tuic）', 'reality,hysteria2')
+        options.protocols = prompt_protocols()
     if options.subscription_host is None:
         options.subscription_host = ask('订阅域名，回车使用公网 IP', '') or None
     if options.publication is None:
         options.publication = ask('订阅方式（https/http）', 'https').lower()
-    if not options.bbr:
-        options.bbr = ask('开启 BBR + fq（y/n）', 'n').lower() == 'y'
+    if options.bbr is None:
+        while True:
+            answer = ask('开启 BBR + fq（y/n）', 'y').lower()
+            if answer in ('y', 'n'):
+                options.bbr = answer == 'y'
+                break
+            print('请输入 y 或 n，回车默认开启。')
 
 
 def is_ip(host):
@@ -852,7 +883,7 @@ def options_to_settings(options, base=None, migrating=False):
             credentials = make_credentials(BIN / 'sing-box', Path(directory))
         base = Settings(name=socket.gethostname()[:60], host=host, subscription_host=host, publication=publication,
                         subscription_port=443 if publication == 'https' else 18080,
-                        ports={protocol: PROTOCOLS[protocol][1] for protocol in ('reality', 'hysteria2')},
+                        ports={protocol: values[1] for protocol, values in PROTOCOLS.items()},
                         reality_server='addons.mozilla.org', **credentials)
     host = options.host or (discover_address() if migrating and is_ip(base.host) else base.host)
     subscription_host = options.subscription_host or (host if migrating and is_ip(base.subscription_host)
@@ -891,6 +922,11 @@ def install_manager(source):
         if not data.startswith(b'#!/usr/bin/env bash\n'):
             raise DeployError('请使用构建生成的 sing-box-vps.sh。')
         atomic_write(COMMAND, data, 0o755)
+    if SHORT_COMMAND.is_symlink() and SHORT_COMMAND.resolve() == COMMAND.resolve():
+        return
+    if SHORT_COMMAND.exists() or SHORT_COMMAND.is_symlink():
+        raise DeployError(f'{SHORT_COMMAND} 已存在且不属于本脚本，请先检查该命令。')
+    SHORT_COMMAND.symlink_to(COMMAND)
 
 
 def uninstall(settings, options):
@@ -906,6 +942,8 @@ def uninstall(settings, options):
     run('systemctl', 'daemon-reload')
     shutil.rmtree(ROOT)
     shutil.rmtree(BIN)
+    if SHORT_COMMAND.is_symlink() and SHORT_COMMAND.resolve() == COMMAND.resolve():
+        SHORT_COMMAND.unlink()
     COMMAND.unlink(missing_ok=True)
     run('userdel', USER)
     print('已卸载。')
@@ -960,14 +998,14 @@ def dispatch(options, source):
                 or not all(is_active(service) for service in SERVICES)):
             apply(settings, old, gid)
         install_manager(source)
-        if options.bbr:
+        if options.bbr is not False:
             try:
                 set_bbr('on')
             except (DeployError, OSError, subprocess.SubprocessError) as error:
                 print(f'节点已部署，BBR 检查结果：{error}', file=sys.stderr)
         show(settings)
         if settings.publication == 'https' and response(settings).returncode:
-            print('证书签发完成后即可导入。放行 TCP 443，再运行 sing-box-vps status 检查。')
+            print('证书签发完成后即可导入。放行 TCP 443，再运行 sbv status 检查。')
         return 0
     settings = current_settings()
     if command == 'show':
