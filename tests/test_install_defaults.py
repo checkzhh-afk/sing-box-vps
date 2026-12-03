@@ -104,6 +104,7 @@ class InstallDefaultsChecks(unittest.TestCase):
             stack.enter_context(patch.object(manager, 'options_to_settings', return_value=settings))
             apply = stack.enter_context(patch.object(manager, 'apply'))
             stack.enter_context(patch.object(manager, 'install_manager'))
+            stack.enter_context(patch.object(manager, 'configure_firewall'))
             show = stack.enter_context(patch.object(manager, 'show'))
             bbr = stack.enter_context(patch.object(manager, 'set_bbr', side_effect=bbr_error))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))

@@ -28,6 +28,9 @@ exec python3 -c "$program" "$0" "$@"
 if __name__ == "__main__":
     DIST.mkdir(exist_ok=True)
     installer = DIST / "sing-box-vps.sh"
-    installer.write_bytes((BOOTSTRAP + (ROOT / "manager.py").read_text(encoding="utf-8") + END).encode())
+    manager = (ROOT / "manager.py").read_text(encoding="utf-8").replace(
+        "from firewall import FirewallError, sync_host_firewall\n", "")
+    firewall = (ROOT / "firewall.py").read_text(encoding="utf-8")
+    installer.write_bytes((BOOTSTRAP + firewall + "\n\n" + manager + END).encode())
     checksum = hashlib.sha256(installer.read_bytes()).hexdigest()
     (DIST / "SHA256SUMS").write_bytes(f"{checksum}  {installer.name}\n".encode())

@@ -23,7 +23,7 @@ sudo bash sb.sh install
 | `--bbr` / `--no-bbr` | 默认在部署成功后启用 BBR + `fq`；`--no-bbr` 跳过设置并保留系统当前状态 |
 | `--http` | 在可达端口托管 HTTP 订阅，默认 TCP 18080，也可用 `--subscription-port` 指定 |
 
-默认端口如下。请按安装输出在 VPS 云安全组放行对应端口。
+默认端口如下。安装和配置更新会自动同步本机防火墙中的实际端口，包括自定义端口；删除协议、修改端口时清理本脚本创建的旧规则。
 
 | 用途 | 默认入站端口 |
 |---|---|
@@ -32,6 +32,10 @@ sudo bash sb.sh install
 | AnyTLS | TCP 14445 |
 | TUIC v5 | UDP 14446 |
 | HTTPS 订阅 | TCP 443 |
+
+自动识别已启用的 UFW、firewalld，或直接使用 iptables/ip6tables、nftables；仅放行所选协议及订阅端口，不关闭防火墙、不修改默认策略和 SSH 规则。UFW/firewalld 使用自身的持久配置，另有 systemd 启动任务在重启后同步规则。手动重载原生 nftables/iptables 规则后，可运行 `sudo sbv firewall` 重新同步。卸载只清理本脚本创建的规则，保留已有放行规则。
+
+云平台安全组属于 VPS 系统之外的另一层。如果供应商默认允许这些端口，无需额外操作；如果云平台另行拦截，仍需在云控制台放行，脚本没有云账号权限。自动放行失败会显示原因和重试命令；不以添加规则成功代替外部连通性检查。UFW 和 firewalld 同时启用、其他管理程序不断重写规则、额外的 ingress/prerouting 过滤等特殊配置需要单独检查。
 
 HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sbv status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 
@@ -54,6 +58,7 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 |---|---|
 | `sudo sbv show` | 查看订阅 URL、协议和端口 |
 | `sudo sbv status` | 检查服务、监听端口、订阅响应和 HTTPS 证书 |
+| `sudo sbv firewall` | 重新同步本机防火墙规则；失败时返回非零退出码 |
 | `sudo sbv logs` | 查看两个服务的近期日志 |
 | `sudo sbv configure --protocols reality,hysteria2,anytls,tuic` | 更新节点及订阅内容 |
 | `sudo sbv bbr on` / `status` / `off` | 开启、查看或还原 BBR 与队列设置 |
@@ -64,8 +69,8 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 同一台 VPS 重跑安装会沿用原协议选择、凭据和链接，不会自动补装已排除的协议。默认会尝试开启 BBR + fq，使用 `--no-bbr` 可跳过；内核不支持 BBR 时会提示原因，已安装节点仍保留。换机时，把备份传到新 VPS，再使用 `sudo bash ./sing-box-vps.sh install --restore /root/sing-box-vps-backup.json --host 新VPS的公网IP`。如果原订阅使用域名，把域名指向新机后可继续使用旧链接。如果原订阅使用 IP，迁移后重新导入脚本输出的链接。
 
-已有安装下载新版脚本后执行 `sudo bash sb.sh install`，即可添加 `sbv` 快捷命令并按默认设置尝试开启 BBR，同时保留现有节点和订阅。只更新程序和管理命令时，可用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
+已有安装下载新版脚本后执行 `sudo bash sb.sh install`，即可更新 `sbv` 管理命令、自动同步本机防火墙规则并按默认设置尝试开启 BBR，同时保留现有节点和订阅。只更新程序和管理命令时，可用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
 
 ## 构建和验证
 
-执行 `python3 build.py`，生成 `dist/sing-box-vps.sh` 和 `dist/SHA256SUMS`。订阅测试覆盖官方内核加载配置、原链接读取新内容以及旧令牌失效。Linux CI 还会执行实际安装、重跑、改配置和客户端转发检查。
+执行 `python3 build.py`，生成 `dist/sing-box-vps.sh` 和 `dist/SHA256SUMS`。订阅测试覆盖官方内核加载配置、原链接读取新内容以及旧令牌失效。Linux CI 还会执行实际安装、重跑、改配置和客户端转发检查。防火墙测试在独立的网络及挂载命名空间内验证 UFW、firewalld、iptables（nft 与 legacy 后端）、原生 nftables 的 IPv4/IPv6 TCP/UDP 通信、重复同步、重载/启动规则恢复、修改端口及卸载清理。

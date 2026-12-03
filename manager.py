@@ -21,6 +21,8 @@ import tempfile
 import time
 import uuid
 
+from firewall import FirewallError, sync_host_firewall
+
 
 ROOT = Path('/var/lib/sing-box-vps')
 BIN = Path('/usr/local/lib/sing-box-vps')
@@ -31,6 +33,7 @@ CURRENT = ROOT / 'current'
 PREVIOUS = ROOT / 'previous'
 USER = 'sing-box-vps'
 SERVICES = ['sing-box-vps.service', 'sing-box-vps-subscription.service']
+FIREWALL_SERVICE = 'sing-box-vps-firewall.service'
 PROTOCOLS = {'reality': ('REALITY', 14443, 'tcp'),
              'hysteria2': ('Hysteria2', 14444, 'udp'),
              'anytls': ('AnyTLS', 14445, 'tcp'),
@@ -489,6 +492,43 @@ def prepare():
     return gid
 
 
+def firewall_service_file():
+    return ('# Managed by sing-box-vps\n[Unit]\nDescription=Restore sing-box VPS firewall rules\n'
+            'After=ufw.service firewalld.service nftables.service netfilter-persistent.service\n'
+            f'Before={" ".join(SERVICES)}\nConditionPathExists={CURRENT}/state.json\n\n'
+            f'[Service]\nType=oneshot\nExecStart={COMMAND} firewall\nTimeoutStartSec=180\n'
+            '\n[Install]\nWantedBy=multi-user.target\n')
+
+
+def firewall_ports(settings):
+    return {(PROTOCOLS[protocol][2], settings.ports[protocol]) for protocol in enabled_protocols(settings)} | {
+        ('tcp', settings.subscription_port)}
+
+
+def configure_firewall(settings, strict=False, persist=True):
+    try:
+        if persist:
+            destination = UNIT_DIR / FIREWALL_SERVICE
+            data = firewall_service_file()
+            if destination.exists() and not destination.read_text().startswith('# Managed by sing-box-vps\n'):
+                raise DeployError(f'发现自定义服务文件，请先处理冲突：{destination}')
+            if not destination.exists() or destination.read_text() != data:
+                atomic_write(destination, data, 0o644)
+                run('systemctl', 'daemon-reload')
+            run('systemctl', 'enable', FIREWALL_SERVICE, capture=True)
+        backends = sync_host_firewall(firewall_ports(settings), ROOT / 'firewall.json')
+        if backends:
+            print('已同步本机防火墙端口规则：' + '、'.join(backends) + '。')
+        else:
+            print('未检测到可管理的本机防火墙，未添加端口规则。')
+        return True
+    except (FirewallError, DeployError, OSError, ValueError, subprocess.SubprocessError) as error:
+        if strict:
+            raise DeployError(f'自动放行未完成：{error}') from error
+        print(f'节点已部署，但自动放行未完成：{error} 修复后运行 sudo sbv firewall 重试。', file=sys.stderr)
+        return False
+
+
 def current_settings():
     path = CURRENT / 'state.json'
     if not path.is_file():
@@ -611,11 +651,12 @@ def response(settings, path=None):
 
 def show(settings):
     print('\nClash / Mihomo 订阅链接，请私下保存。\n' + subscription_url(settings))
-    print('\n云防火墙或安全组需要放行的入站端口')
+    print('\n当前节点和订阅使用的入站端口')
     for protocol in enabled_protocols(settings):
         label, _, transport = PROTOCOLS[protocol]
         print(f'  {transport.upper():3} {settings.ports[protocol]}  {label}')
     print(f'  TCP {settings.subscription_port}  {settings.publication.upper()} 订阅')
+    print('本机规则由安装和配置操作自动同步；云平台若另设安全组，仍需在云平台允许这些端口。')
     if settings.publication == 'http':
         print('HTTP 订阅含有节点凭据，下载过程使用明文。')
     print('\n管理菜单：sudo sbv（root 用户直接输入 sbv）')
@@ -816,6 +857,7 @@ def parser_for_commands():
     commands.add_parser('show', help='显示 Clash 订阅和端口')
     commands.add_parser('status', help='检查服务、端口、订阅内容和证书')
     commands.add_parser('logs', help='查看近期日志')
+    commands.add_parser('firewall', help='重新同步本机防火墙端口规则')
     commands.add_parser('rotate-subscription', help='换订阅令牌，让旧链接失效')
     commands.add_parser('rollback', help='恢复上一份服务器和订阅配置')
     commands.add_parser('upgrade', help='使用此安装器锁定的官方版本升级服务')
@@ -934,6 +976,16 @@ def uninstall(settings, options):
         if not sys.stdin.isatty() or ask('备份并卸载受管服务（输入 yes 确认）', 'no') != 'yes':
             return
     backup(settings, options.backup or f'/root/sing-box-vps-backup-{time.strftime("%Y%m%d-%H%M%S")}.json')
+    try:
+        sync_host_firewall(set(), ROOT / 'firewall.json')
+    except (FirewallError, OSError, ValueError, subprocess.SubprocessError) as error:
+        raise DeployError(f'防火墙规则清理未完成，已保留安装和归属记录：{error}') from error
+    firewall_unit = UNIT_DIR / FIREWALL_SERVICE
+    if firewall_unit.exists():
+        if not firewall_unit.read_text().startswith('# Managed by sing-box-vps\n'):
+            raise DeployError(f'发现自定义服务文件：{firewall_unit}')
+        run('systemctl', 'disable', FIREWALL_SERVICE, capture=True)
+        firewall_unit.unlink()
     if (ROOT / 'bbr.json').is_file():
         set_bbr('off')
     run('systemctl', 'disable', '--now', *SERVICES, capture=True)
@@ -955,7 +1007,7 @@ def menu(parser, source):
                '5': ('BBR + fq', ['bbr']), '6': ('备份', ['backup']),
                '7': ('恢复上一份配置', ['rollback']), '8': ('重置订阅链接', ['rotate-subscription']),
                '9': ('从备份文件恢复', ['install', '--restore']), '10': ('升级受管程序', ['upgrade']),
-               '11': ('卸载', ['uninstall'])}
+               '11': ('卸载', ['uninstall']), '12': ('同步防火墙端口', ['firewall'])}
     print('\nsing-box VPS 管理\n')
     for number, (label, _) in actions.items():
         print(f'{number:>2}  {label}')
@@ -998,6 +1050,7 @@ def dispatch(options, source):
                 or not all(is_active(service) for service in SERVICES)):
             apply(settings, old, gid)
         install_manager(source)
+        configure_firewall(settings)
         if options.bbr is not False:
             try:
                 set_bbr('on')
@@ -1005,11 +1058,13 @@ def dispatch(options, source):
                 print(f'节点已部署，BBR 检查结果：{error}', file=sys.stderr)
         show(settings)
         if settings.publication == 'https' and response(settings).returncode:
-            print('证书签发完成后即可导入。放行 TCP 443，再运行 sbv status 检查。')
+            print('证书签发完成后即可导入。若持续失败，请检查 TCP 443 的外部可达性并运行 sbv status。')
         return 0
     settings = current_settings()
     if command == 'show':
         show(settings)
+    elif command == 'firewall':
+        configure_firewall(settings, strict=True, persist=False)
     elif command == 'status':
         return 0 if status(settings) else 1
     elif command == 'logs':
@@ -1025,6 +1080,7 @@ def dispatch(options, source):
         if outdated_generation(settings, CURRENT.resolve()):
             apply(settings, settings, ROOT.stat().st_gid)
         install_manager(source)
+        configure_firewall(settings)
         print('升级完成。')
     elif command == 'rollback':
         if not PREVIOUS.is_symlink():
@@ -1035,6 +1091,7 @@ def dispatch(options, source):
             old_settings = dataclasses.replace(old_settings, token=settings.token)
             if old_settings != settings:
                 apply(old_settings, settings, ROOT.stat().st_gid)
+            configure_firewall(old_settings)
             show(old_settings)
             return 0
         if outdated_generation(old_settings, candidate):
@@ -1043,12 +1100,14 @@ def dispatch(options, source):
             check_ports(old_settings, settings)
             validate_generation(candidate)
             apply_generation(candidate)
+        configure_firewall(old_settings)
         show(old_settings)
     elif command in ('configure', 'rotate-subscription'):
         updated = (options_to_settings(options, settings) if command == 'configure'
                    else dataclasses.replace(settings, token=secrets.token_hex(32)))
         if updated != settings or outdated_generation(updated, CURRENT.resolve()):
             apply(updated, settings, ROOT.stat().st_gid)
+        configure_firewall(updated)
         show(updated)
     return 0
 
