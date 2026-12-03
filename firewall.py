@@ -93,7 +93,7 @@ class HostFirewall:
                 raise FirewallError('firewalld 已停止，无法清理已保存规则；启动 firewalld 后重试。')
             return
         zones = set(firewall_run('firewall-cmd', '--get-default-zone').stdout.split())
-        zones.update(line.strip() for line in firewall_run('firewall-cmd', '--get-active-zones').stdout.splitlines()
+        zones.update(line.split()[0] for line in firewall_run('firewall-cmd', '--get-active-zones').stdout.splitlines()
                      if line and not line[0].isspace())
         desired = {(zone, permanent, transport, port) for zone in zones
                    for permanent in (False, True) for transport, port in wanted}
@@ -167,7 +167,9 @@ class HostFirewall:
             for rule in owned:
                 port = tagged_port(rule['comment'])
                 # Do not delete a manually altered rule with a borrowed comment.
-                if rule.get('expr') != self.nft_expression(*port):
+                expected = self.nft_expression(*port)
+                # nft omits redundant l4proto checks when listing a typed payload match.
+                if rule.get('expr') not in (expected, expected[1:]):
                     raise FirewallError('发现被修改的 sing-box-vps nftables 规则，请检查后重试。')
                 present.add(port)
                 if port not in wanted:

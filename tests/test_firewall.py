@@ -54,7 +54,7 @@ class FirewallChecks(unittest.TestCase):
             if '--get-default-zone' in args:
                 return result('public\n')
             if '--get-active-zones' in args:
-                return result('public\n  interfaces: eth0\n')
+                return result('public (default)\n  interfaces: eth0\n')
             zone = next(arg.split('=', 1)[1] for arg in args if arg.startswith('--zone='))
             operation, value = args[-1].split('=', 1)
             entry = (zone, '--permanent' in args, value)
@@ -132,6 +132,32 @@ class FirewallChecks(unittest.TestCase):
         self.assertEqual(commands[0]['delete']['rule']['handle'], 7)
         self.assertEqual({cmd['insert']['rule']['chain'] for cmd in commands if 'insert' in cmd}, {'first', 'second'})
         self.assertFalse(any('flush' in command for command in commands))
+
+    def test_nft_accepts_kernel_roundtrip_and_preserves_modified_rules(self):
+        # Captured nft -j output omits the redundant meta l4proto match.
+        expression = [{'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}},
+                                 'right': 14443}}, {'accept': None}]
+        target = {'family': 'inet', 'table': 'custom', 'chain': 'input'}
+        chain = {'chain': {'family': 'inet', 'table': 'custom', 'name': 'input',
+                           'type': 'filter', 'hook': 'input', 'policy': 'drop'}}
+        rule = dict(target, handle=42, comment='sing-box-vps:tcp:14443', expr=expression)
+        objects = [chain, {'rule': rule}]
+        with patch.object(firewall, 'firewall_run', return_value=result(json.dumps({'nftables': objects}))) as run:
+            self.fw.nft({('tcp', 14443)}, set())
+            self.assertEqual(run.call_count, 1)
+            self.fw.nft(set(), set())
+            commands = json.loads(run.call_args.kwargs['data'])['nftables']
+            self.assertEqual(commands, [{'delete': {'rule': dict(target, handle=42)}}])
+        for altered in (expression[:-1] + [{'drop': None}],
+                        [{'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}},
+                                    'right': 22}}, {'accept': None}],
+                        expression[:-1] + [{'counter': {'packets': 0, 'bytes': 0}}, {'accept': None}]):
+            with self.subTest(expression=altered):
+                rule['expr'] = altered
+                with patch.object(firewall, 'firewall_run', return_value=result(json.dumps({'nftables': objects}))) as run:
+                    with self.assertRaisesRegex(firewall.FirewallError, '被修改'):
+                        self.fw.nft(set(), set())
+                    self.assertEqual(run.call_count, 1)
 
     def test_no_available_backend_does_not_claim_rules_were_added(self):
         with patch.object(firewall.shutil, 'which', return_value=None):
