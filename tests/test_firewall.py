@@ -155,7 +155,7 @@ class FirewallChecks(unittest.TestCase):
         unit = manager.firewall_service_file()
         self.assertIn('After=ufw.service firewalld.service nftables.service netfilter-persistent.service', unit)
         self.assertIn('Before=sing-box-vps.service sing-box-vps-subscription.service', unit)
-        self.assertIn(f'ExecStart={manager.COMMAND} firewall', unit)
+        self.assertIn(f'ExecStart={manager.COMMAND} firewall --boot', unit)
         self.assertNotIn('Wants=ufw', unit)
 
     def test_failed_sync_warns_and_explicit_command_fails(self):
@@ -167,6 +167,47 @@ class FirewallChecks(unittest.TestCase):
             self.assertIn('自动放行未完成', output.getvalue())
             with self.assertRaises(manager.DeployError):
                 manager.configure_firewall(settings, strict=True, persist=False)
+
+    def test_uninstall_failure_retains_state_manager_and_services(self):
+        options = manager.parser_for_commands().parse_args(['uninstall', '--yes'])
+        with patch.object(manager, 'backup'), patch.object(manager, 'sync_host_firewall',
+                side_effect=firewall.FirewallError('cannot delete')), patch.object(manager, 'run') as run, patch.object(
+                    manager.shutil, 'rmtree') as remove:
+            with self.assertRaisesRegex(manager.DeployError, '已保留安装和归属记录'):
+                manager.uninstall(Mock(), options)
+        run.assert_not_called()
+        remove.assert_not_called()
+
+    def test_boot_command_does_not_reconfigure_its_systemd_unit(self):
+        settings = Mock()
+        options = manager.parser_for_commands().parse_args(['firewall', '--boot'])
+        with patch.object(manager, 'current_settings', return_value=settings), patch.object(
+                manager, 'configure_firewall') as sync:
+            self.assertEqual(manager.dispatch(options, 'installer.sh'), 0)
+        sync.assert_called_once_with(settings, strict=True, persist=False)
+
+    def test_explicit_firewall_command_repairs_persistence_as_well_as_rules(self):
+        settings = Mock()
+        options = manager.parser_for_commands().parse_args(['firewall'])
+        with patch.object(manager, 'current_settings', return_value=settings), patch.object(
+                manager, 'configure_firewall') as sync:
+            self.assertEqual(manager.dispatch(options, 'installer.sh'), 0)
+        sync.assert_called_once_with(settings, strict=True, persist=True)
+
+    def test_managed_firewall_does_not_add_bypass_rules(self):
+        def run(*args, **kwargs):
+            if args == ('ufw', 'status'):
+                return result('Status: active\n')
+            if args[-1] == '--version':
+                return result('iptables v1.8.10 (nf_tables)')
+            if args == ('ufw', 'show', 'added'):
+                return result('')
+            if args[:3] == ('ufw', 'prepend', 'allow'):
+                return result('Rule added')
+            self.fail('unexpected bypass command: ' + str(args))
+        with patch.object(firewall.shutil, 'which', side_effect=lambda name: name if name != 'firewall-cmd' else None), patch.object(
+                firewall, 'firewall_run', side_effect=run):
+            self.assertEqual(self.fw.sync({('tcp', 14443)}), ['ufw'])
 
     def test_unchanged_reinstall_configure_and_upgrade_still_sync_rules(self):
         parser = manager.parser_for_commands()

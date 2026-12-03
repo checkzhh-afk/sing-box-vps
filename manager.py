@@ -496,7 +496,7 @@ def firewall_service_file():
     return ('# Managed by sing-box-vps\n[Unit]\nDescription=Restore sing-box VPS firewall rules\n'
             'After=ufw.service firewalld.service nftables.service netfilter-persistent.service\n'
             f'Before={" ".join(SERVICES)}\nConditionPathExists={CURRENT}/state.json\n\n'
-            f'[Service]\nType=oneshot\nExecStart={COMMAND} firewall\nTimeoutStartSec=180\n'
+            f'[Service]\nType=oneshot\nExecStart={COMMAND} firewall --boot\nTimeoutStartSec=180\n'
             '\n[Install]\nWantedBy=multi-user.target\n')
 
 
@@ -857,7 +857,8 @@ def parser_for_commands():
     commands.add_parser('show', help='显示 Clash 订阅和端口')
     commands.add_parser('status', help='检查服务、端口、订阅内容和证书')
     commands.add_parser('logs', help='查看近期日志')
-    commands.add_parser('firewall', help='重新同步本机防火墙端口规则')
+    commands.add_parser('firewall', help='重新同步本机防火墙端口规则').add_argument(
+        '--boot', action='store_true', help=argparse.SUPPRESS)
     commands.add_parser('rotate-subscription', help='换订阅令牌，让旧链接失效')
     commands.add_parser('rollback', help='恢复上一份服务器和订阅配置')
     commands.add_parser('upgrade', help='使用此安装器锁定的官方版本升级服务')
@@ -1064,7 +1065,7 @@ def dispatch(options, source):
     if command == 'show':
         show(settings)
     elif command == 'firewall':
-        configure_firewall(settings, strict=True, persist=False)
+        configure_firewall(settings, strict=True, persist=not options.boot)
     elif command == 'status':
         return 0 if status(settings) else 1
     elif command == 'logs':

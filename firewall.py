@@ -146,7 +146,8 @@ class HostFirewall:
 
     @staticmethod
     def nft_expression(transport, port):
-        return [{'match': {'op': '==', 'left': {'payload': {'protocol': transport, 'field': 'dport'}},
+        return [{'match': {'op': '==', 'left': {'meta': {'key': 'l4proto'}}, 'right': transport}},
+                {'match': {'op': '==', 'left': {'payload': {'protocol': transport, 'field': 'dport'}},
                            'right': port}}, {'accept': None}]
 
     def nft(self, wanted, compatibility):
@@ -231,6 +232,10 @@ class HostFirewall:
         elif 'nftables' in previous:
             raise FirewallError('nft 不可用，无法核对旧规则。')
         if ufw_exists:
+            if ufw_active and 'ufw' not in previous:
+                previous.add('ufw')
+                self.state['backends'] = sorted(previous)
+                self.save()
             self.ufw(wanted if ufw_active else set())
         elif 'ufw' in previous:
             raise FirewallError('ufw 不可用，无法核对旧规则。')
