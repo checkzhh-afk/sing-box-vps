@@ -20,9 +20,11 @@ jobs:
           sudo apt-get install -y nftables iptables ufw firewalld dbus
       - name: Check scoped rules in isolated networks
         run: |
+          failed=0
           for backend in raw nft legacy ufw firewalld; do
-            sudo unshare --mount --net --propagation private python3 tests/firewall_linux.py "$backend"
+            sudo unshare --mount --net --propagation private python3 tests/firewall_linux.py "$backend" || failed=1
           done
+          exit "$failed"
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

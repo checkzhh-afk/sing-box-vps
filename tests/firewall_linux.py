@@ -170,7 +170,13 @@ except OSError: print('blocked')
         wanted = {('tcp', 24143), ('udp', 24144), ('tcp', 24146)}
         assert firewall.sync_host_firewall(wanted, state)
         snapshot = run('nft', '-j', 'list', 'ruleset').stdout
-        firewall.sync_host_firewall(wanted, state)
+        try:
+            firewall.sync_host_firewall(wanted, state)
+        except firewall.FirewallError:
+            for item in json.loads(snapshot)['nftables']:
+                if 'rule' in item and item['rule'].get('comment', '').startswith('sing-box-vps:'):
+                    print('[DEBUG-nft-roundtrip] ' + json.dumps(item), flush=True)
+            raise
         # Compare comments, not packet counters or rule handles across reloads.
         assert snapshot.count('sing-box-vps:') == run('nft', '-j', 'list', 'ruleset').stdout.count('sing-box-vps:')
         reachable(24143)
