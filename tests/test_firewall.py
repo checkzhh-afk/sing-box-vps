@@ -248,6 +248,7 @@ class FirewallChecks(unittest.TestCase):
                 stack.enter_context(patch.object(manager, 'options_to_settings', return_value=settings))
                 stack.enter_context(patch.object(manager, 'outdated_generation', return_value=False))
                 stack.enter_context(patch.object(manager, 'is_active', return_value=True))
+                stack.enter_context(patch.object(manager, 'binary_matches_pinned', return_value=True))
                 apply = stack.enter_context(patch.object(manager, 'apply'))
                 sync = stack.enter_context(patch.object(manager, 'configure_firewall'))
                 manager.dispatch(parser.parse_args(arguments), 'installer.sh')

@@ -41,9 +41,9 @@ PROTOCOLS = {'reality': ('REALITY', 14443, 'tcp'),
 META_SUBSCRIBE = '/api/v1/client/subscribe'
 ACME = 'https://acme-v02.api.letsencrypt.org/directory'
 VERSIONS = {
-    'sing-box': ('SagerNet/sing-box', '1.14.5', 'sing-box-{version}-linux-{arch}.tar.gz', {
-        'amd64': 'ca57e405be6b7dc79a0efa91823a0cc4d81138cbe4a9aacbfd749c65e6fca3b2',
-        'arm64': '1bd0560b1afd4695fb29a28f86131f8426f6cd3ac5f6e844cafae0ab6f493023',
+    'sing-box': ('SagerNet/sing-box', '1.14.7', 'sing-box-{version}-linux-{arch}.tar.gz', {
+        'amd64': 'f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a',
+        'arm64': '281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a',
     }),
     'caddy': ('caddyserver/caddy', '2.11.9', 'caddy_{version}_linux_{arch}.tar.gz', {
         'amd64': '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb',
@@ -118,6 +118,21 @@ def host_literal(host):
     return f'[{host}]' if ':' in host else host
 
 
+def is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def is_ipv6(host):
+    try:
+        return bool(host) and ipaddress.ip_address(host).version == 6
+    except ValueError:
+        return False
+
+
 def discover_address():
     for url in ('https://api.ipify.org', 'https://api64.ipify.org'):
         reply = run('curl', '-fsS', '--max-time', '8', url, capture=True, allow_failure=True)
@@ -150,12 +165,19 @@ class Settings:
     certificate_key: str
     tuic_uuid: str = ''
     tuic_password: str = ''
+    secondary_host: str = ''
 
     def validate(self):
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 60 or any(
                 ord(char) < 32 or ord(char) == 127 for char in self.name):
             raise DeployError('节点名称须为 1 至 60 个可显示字符。')
         self.host = check_host(self.host)
+        if not isinstance(self.secondary_host, str):
+            raise DeployError('第二节点地址格式无效。')
+        if self.secondary_host:
+            self.secondary_host = check_host(self.secondary_host)
+            if self.secondary_host == self.host:
+                raise DeployError('第二节点地址不能与主节点地址相同。')
         self.subscription_host = check_host(self.subscription_host)
         self.reality_server = check_host(self.reality_server)
         if self.publication not in ('http', 'https'):
@@ -263,7 +285,7 @@ def sing_box_config(settings, config_dir):
         elif protocol == 'tuic':
             tls['alpn'] = ['h3']
             base.update(type=protocol, users=[{'uuid': settings.tuic_uuid, 'password': settings.tuic_password}],
-                        congestion_control='cubic', tls=tls)
+                        congestion_control='bbr', tls=tls)
         inbounds.append(base)
     return {'log': {'level': 'warn', 'timestamp': True}, 'inbounds': inbounds,
             'outbounds': [{'type': 'direct', 'tag': 'direct'}], 'route': {'final': 'direct'}}
@@ -272,19 +294,30 @@ def sing_box_config(settings, config_dir):
 # Domain suffixes are bundled with the profile so the proxy groups work on first import.
 SERVICE_DOMAINS = {
     'AI 服务': ('openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com',
-               'anthropic.com', 'claude.ai', 'claudeusercontent.com', 'gemini.google.com',
-               'aistudio.google.com', 'generativelanguage.googleapis.com', 'grok.com', 'x.ai',
-               'perplexity.ai'),
+               'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'gemini.google.com',
+               'aistudio.google.com', 'generativelanguage.googleapis.com', 'ai.google.dev',
+               'notebooklm.google.com', 'notebooklm.google', 'copilot.microsoft.com',
+               'copilot.cloud.microsoft', 'api.githubcopilot.com', 'cursor.com', 'cursor.sh',
+               'windsurf.com', 'grok.com', 'x.ai', 'mistral.ai', 'groq.com', 'perplexity.ai',
+               'huggingface.co'),
     'YouTube': ('youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
                 'youtube-nocookie.com', 'youtubei.googleapis.com'),
     'Netflix': ('netflix.com', 'nflximg.com', 'nflximg.net', 'nflxvideo.net', 'nflxso.net', 'nflxext.com'),
     'Disney+': ('disneyplus.com', 'disney-plus.net', 'disneystreaming.com', 'bamgrid.com', 'dssott.com'),
     'Spotify': ('spotify.com', 'spoti.fi', 'scdn.co', 'spotifycdn.com'),
     'Telegram': ('telegram.org', 't.me', 'telegra.ph', 'telegram.me', 'telegram.dog', 'telesco.pe'),
-    '国内站点': ('cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'qcloud.com', 'weixin.com', 'wechat.com',
-                'bilibili.com', 'bilivideo.com', 'hdslb.com', 'taobao.com', 'tmall.com', 'alipay.com',
-                'jd.com', 'jdcdn.com', '163.com', '126.net', 'youku.com', 'douyin.com', 'douyinvod.com',
-                'toutiao.com', 'zhihu.com', 'zhimg.com', 'aliyun.com', 'alibabacloud.com'),
+    '国内站点': ('cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'tencent.com', 'gtimg.com', 'qcloud.com',
+                'weixin.com', 'wechat.com', 'bilibili.com', 'bilivideo.com', 'hdslb.com', 'taobao.com',
+                'tmall.com', 'alicdn.com', 'alipay.com', 'jd.com', 'jdcdn.com', 'pinduoduo.com',
+                'yangkeduo.com', '163.com', '126.net', 'netease.com', 'youku.com', 'iqiyi.com',
+                'mgtv.com', 'douyin.com', 'douyinvod.com', 'kuaishou.com', 'toutiao.com', 'bytedance.com',
+                'byteimg.com', 'volcengine.com', 'weibo.com', 'weibocdn.com', 'xiaohongshu.com',
+                'xhscdn.com', 'douban.com', 'zhihu.com', 'zhimg.com', 'aliyun.com', 'alibabacloud.com',
+                'meituan.com', 'dianping.com', 'ele.me', 'ctrip.com', 'qunar.com', '12306.com',
+                'amap.com', 'autonavi.com', 'sf-express.com', 'xiaomi.com', 'mi.com', 'miui.com',
+                'huawei.com', 'hicloud.com', 'oppo.com', 'vivo.com', 'mihoyo.com', 'hoyoverse.com',
+                'cctv.com', 'csdn.net', 'gitee.com', 'unionpay.com', 'cmbchina.com', 'pingan.com',
+                'steamserver.net', 'wmsjsteam.com'),
 }
 # Telegram's published network ranges. https://core.telegram.org/resources/cidr.txt
 TELEGRAM_NETWORKS = (
@@ -325,32 +358,48 @@ def clash_policy(proxies):
         if category == 'Telegram':
             rules.extend(ip_rules(TELEGRAM_NETWORKS, category))
     groups.append({'name': '其他流量', 'type': 'select', 'proxies': standard_choices})
-    rules.append('MATCH,其他流量')
+    rules.extend(['GEOIP,CN,国内站点,no-resolve', 'MATCH,其他流量'])
     return groups, rules
+
+
+def proxy_endpoints(settings):
+    if not settings.secondary_host:
+        return [(settings.host, '')]
+    primary_tag = 'IPv6' if is_ipv6(settings.host) else ('IPv4' if is_ip(settings.host) else '主')
+    secondary_tag = 'IPv6' if is_ipv6(settings.secondary_host) else ('IPv4' if is_ip(settings.secondary_host) else '备用')
+    if primary_tag == secondary_tag:
+        primary_tag, secondary_tag = '主', '备用'
+    return [(settings.host, f' {primary_tag}'), (settings.secondary_host, f' {secondary_tag}')]
 
 
 def clash_config(settings):
     fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(settings.certificate)).hexdigest()
     proxies = []
-    for protocol in enabled_protocols(settings):
-        proxy = {'name': f'{settings.name} {PROTOCOLS[protocol][0]}', 'server': settings.host,
-                 'port': settings.ports[protocol], 'udp': True}
-        if protocol == 'reality':
-            proxy.update(type='vless', uuid=settings.credential, flow='xtls-rprx-vision',
-                         network='tcp', tls=True, servername=settings.reality_server,
-                         **{'client-fingerprint': 'chrome', 'reality-opts': {
-                             'public-key': settings.reality_public, 'short-id': settings.reality_short_id}})
-        elif protocol == 'tuic':
-            proxy.update(type=protocol, uuid=settings.tuic_uuid, password=settings.tuic_password,
-                         sni='node.internal', fingerprint=fingerprint, alpn=['h3'],
-                         **{'congestion-controller': 'cubic', 'udp-relay-mode': 'native'})
-        else:
-            password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
-            proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
-        proxies.append(proxy)
+    for endpoint, suffix in proxy_endpoints(settings):
+        for protocol in enabled_protocols(settings):
+            proxy = {'name': f'{settings.name} {PROTOCOLS[protocol][0]}{suffix}', 'server': endpoint,
+                     'port': settings.ports[protocol], 'udp': True}
+            if is_ipv6(endpoint):
+                proxy['ip-version'] = 'ipv6'
+            if protocol == 'reality':
+                proxy.update(type='vless', uuid=settings.credential, flow='xtls-rprx-vision',
+                             network='tcp', tls=True, servername=settings.reality_server,
+                             **{'client-fingerprint': 'chrome', 'reality-opts': {
+                                 'public-key': settings.reality_public, 'short-id': settings.reality_short_id}})
+            elif protocol == 'tuic':
+                proxy.update(type=protocol, uuid=settings.tuic_uuid, password=settings.tuic_password,
+                             sni='node.internal', fingerprint=fingerprint, alpn=['h3'],
+                             **{'congestion-controller': 'bbr', 'udp-relay-mode': 'native'})
+            else:
+                password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
+                proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
+            proxies.append(proxy)
     groups, rules = clash_policy(proxies)
     config = {'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning',
-              'proxies': proxies, 'proxy-groups': groups, 'rules': rules}
+              'unified-delay': True}
+    if is_ipv6(settings.host) or is_ipv6(settings.secondary_host):
+        config['ipv6'] = True
+    config.update({'proxies': proxies, 'proxy-groups': groups, 'rules': rules})
     # YAML permits JSON flow values, including a mapping as each sequence item.
     lines = []
     for name, value in config.items():
@@ -806,6 +855,18 @@ def read_backup(path):
         raise DeployError('备份配置不完整或格式无效。') from error
 
 
+def binary_matches_pinned(name):
+    binary = BIN / name
+    if not binary.is_file():
+        return False
+    result = run(binary, 'version', capture=True, allow_failure=True, timeout=10)
+    if result.returncode or not result.stdout:
+        return False
+    first_line = result.stdout.splitlines()[0]
+    tokens = [token.lstrip('v') for token in first_line.split()]
+    return VERSIONS[name][1] in tokens
+
+
 def upgrade():
     generation = CURRENT.resolve()
     with tempfile.TemporaryDirectory(dir=BIN) as directory:
@@ -829,6 +890,7 @@ def upgrade():
 
 def set_options(parser):
     parser.add_argument('--host', help='节点公网 IP 或域名，首次安装时自动检测')
+    parser.add_argument('--secondary-host', help='可选第二节点公网 IP 或域名（如 IPv6），传 - 或空字符串可清除')
     parser.add_argument('--subscription-host', help='订阅域名或订阅公网 IP')
     parser.add_argument('--name', help='Clash 节点名称前缀')
     parser.add_argument('--protocols', help='逗号分隔，例如 reality,hysteria2,anytls,tuic')
@@ -910,25 +972,24 @@ def prompt_install(options):
             print('请输入 y 或 n，回车默认开启。')
 
 
-def is_ip(host):
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return False
-
-
 def options_to_settings(options, base=None, migrating=False):
     if base is None:
         host = options.host or discover_address()
+        secondary_host = '' if options.secondary_host in (None, '', '-') else options.secondary_host
         publication = options.publication or 'https'
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             credentials = make_credentials(BIN / 'sing-box', Path(directory))
         base = Settings(name=socket.gethostname()[:60], host=host, subscription_host=host, publication=publication,
                         subscription_port=443 if publication == 'https' else 18080,
                         ports={protocol: values[1] for protocol, values in PROTOCOLS.items()},
-                        reality_server='addons.mozilla.org', **credentials)
+                        reality_server='addons.mozilla.org', secondary_host=secondary_host, **credentials)
     host = options.host or (discover_address() if migrating and is_ip(base.host) else base.host)
+    if options.secondary_host is None:
+        secondary_host = '' if (migrating and is_ip(base.secondary_host)) else base.secondary_host
+    elif options.secondary_host in ('', '-'):
+        secondary_host = ''
+    else:
+        secondary_host = options.secondary_host
     subscription_host = options.subscription_host or (host if migrating and is_ip(base.subscription_host)
                                                      else base.subscription_host)
     publication = options.publication or base.publication
@@ -949,12 +1010,14 @@ def options_to_settings(options, base=None, migrating=False):
     new_credentials = new_tuic_credentials() if 'tuic' in ports and not base.tuic_uuid else {}
     return dataclasses.replace(base, name=options.name or base.name, host=host, subscription_host=subscription_host,
                                publication=publication, subscription_port=subscription_port, ports=ports,
-                               reality_server=options.reality_server or base.reality_server, **new_credentials).validate()
+                               reality_server=options.reality_server or base.reality_server,
+                               secondary_host=secondary_host, **new_credentials).validate()
 
 
 def outdated_generation(settings, generation):
     return (
-        (generation / 'Caddyfile').read_text(encoding='utf-8') != caddy_config(settings, generation)
+        (generation / 'server.json').read_text(encoding='utf-8') != json.dumps(sing_box_config(settings, generation), indent=2) + '\n'
+        or (generation / 'Caddyfile').read_text(encoding='utf-8') != caddy_config(settings, generation)
         or (generation / 'public' / 'clash.yaml').read_text(encoding='utf-8') != clash_config(settings)
     )
 
@@ -1020,10 +1083,29 @@ def menu(parser, source):
     args = actions[selection][1].copy()
     if selection == '3':
         old = current_settings()
-        args.extend(['--protocols', ask('启用协议', ','.join(enabled_protocols(old))),
-                     '--name', ask('节点名称前缀', old.name), '--host', ask('节点地址', old.host)])
-        for protocol in args[2].split(','):
-            protocol = protocol.strip().lower()
+        protocols_input = ask('启用协议', ','.join(enabled_protocols(old)))
+        name_input = ask('节点名称前缀', old.name)
+        host_input = ask('节点地址', old.host)
+        secondary_input = ask('第二节点地址（如 IPv6，输入 - 清除）', old.secondary_host or '-')
+        default_subscription = host_input if old.subscription_host == old.host else old.subscription_host
+        subscription_input = ask('订阅域名或 IP', default_subscription)
+        while True:
+            publication_input = ask('订阅方式（https/http）', old.publication).lower()
+            if publication_input in ('https', 'http'):
+                break
+            print('请输入 https 或 http。')
+        args.extend(['--protocols', protocols_input, '--name', name_input, '--host', host_input,
+                     '--secondary-host', '' if secondary_input == '-' else secondary_input,
+                     '--subscription-host', subscription_input, f'--{publication_input}'])
+        if publication_input == 'http':
+            default_sub_port = old.subscription_port if old.publication == 'http' else 18080
+            args.extend(['--subscription-port', ask('HTTP 订阅端口', default_sub_port)])
+        else:
+            args.extend(['--subscription-port', '443'])
+        selected = [protocol.strip().lower() for protocol in protocols_input.split(',') if protocol.strip()]
+        if 'reality' in selected:
+            args.extend(['--reality-server', ask('REALITY 伪装域名', old.reality_server)])
+        for protocol in selected:
             if protocol in PROTOCOLS:
                 args.extend([f'--{protocol}-port', ask(f'{PROTOCOLS[protocol][0]} 端口', old.ports.get(protocol, PROTOCOLS[protocol][1]))])
     elif selection == '5':
@@ -1047,6 +1129,8 @@ def dispatch(options, source):
             prompt_install(options)
         gid = prepare()
         settings = options_to_settings(options, base, migrating=old is None and base is not None)
+        if old is not None and any(not binary_matches_pinned(name) for name in VERSIONS):
+            upgrade()
         if (settings != old or outdated_generation(settings, CURRENT.resolve())
                 or not all(is_active(service) for service in SERVICES)):
             apply(settings, old, gid)
@@ -1077,6 +1161,7 @@ def dispatch(options, source):
     elif command == 'uninstall':
         uninstall(settings, options)
     elif command == 'upgrade':
+        prepare()
         upgrade()
         if outdated_generation(settings, CURRENT.resolve()):
             apply(settings, settings, ROOT.stat().st_gid)

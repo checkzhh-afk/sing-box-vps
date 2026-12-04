@@ -74,10 +74,12 @@ class SubscriptionChecks(unittest.TestCase):
         for group in groups:
             self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
         self.assertIn('DOMAIN-SUFFIX,chatgpt.com,AI 服务', rules)
+        self.assertIn('DOMAIN-SUFFIX,cursor.com,AI 服务', rules)
         self.assertIn('DOMAIN-SUFFIX,googlevideo.com,YouTube', rules)
         self.assertIn('IP-CIDR,149.154.160.0/20,Telegram,no-resolve', rules)
         self.assertIn('DOMAIN-SUFFIX,cn,国内站点', rules)
-        self.assertEqual(rules[-1], 'MATCH,其他流量')
+        self.assertIn('DOMAIN-SUFFIX,weibo.com,国内站点', rules)
+        self.assertEqual(rules[-2:], ['GEOIP,CN,国内站点,no-resolve', 'MATCH,其他流量'])
 
     def test_existing_yaml_is_regenerated_at_the_same_address(self):
         directory = self.base / 'regenerate'
@@ -98,6 +100,10 @@ class SubscriptionChecks(unittest.TestCase):
         self.cli('sing-box', 'check', '-c', directory / 'server.json')
         self.cli('mihomo', '-d', directory, '-t', '-f', directory / 'public' / 'clash.yaml')
         self.cli('caddy', 'validate', '--config', directory / 'Caddyfile', '--adapter', 'caddyfile')
+        dual = option_list(self.settings, secondary_host='2001:db8::1')
+        dual_clash = directory / 'dual.yaml'
+        dual_clash.write_text(manager.clash_config(dual), encoding='utf-8')
+        self.cli('mihomo', '-d', directory, '-t', '-f', dual_clash)
 
     def test_ip_and_domain_https_have_the_right_issuers(self):
         for host in ('1.1.1.1', '2001:4860::1', 'sub.example.com'):

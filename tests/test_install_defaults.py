@@ -1,8 +1,10 @@
 import contextlib
 import dataclasses
 import io
+import json
 from pathlib import Path
 import ssl
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -151,6 +153,143 @@ class InstallDefaultsChecks(unittest.TestCase):
             with self.assertRaisesRegex(manager.DeployError, '不属于本脚本'):
                 manager.install_manager(command)
         short.symlink_to.assert_not_called()
+
+    def test_secondary_host_generates_dual_stack_clash_nodes_and_can_be_cleared(self):
+        old = self.fresh_settings(['--name', '测试 "VPS"', '--host', '1.2.3.4', '--secondary-host', '2001:db8::1'])
+        self.assertEqual(old.secondary_host, '2001:db8::1')
+        self.assertEqual(manager.sing_box_config(old, self.root)['inbounds'][-1]['congestion_control'], 'bbr')
+        rendered = manager.clash_config(old)
+        parsed = {line.split(':', 1)[0]: json.loads(line.split(':', 1)[1])
+                  for line in rendered.splitlines() if not line.startswith('  - ') and line.split(':', 1)[1].strip()}
+        self.assertTrue(parsed['unified-delay'])
+        self.assertTrue(parsed['ipv6'])
+        proxies = [json.loads(line.strip()[2:]) for line in rendered.split('proxies:\n', 1)[1].split('proxy-groups:\n', 1)[0].splitlines()]
+        self.assertEqual([p['name'] for p in proxies], [
+            '测试 "VPS" REALITY IPv4', '测试 "VPS" Hysteria2 IPv4', '测试 "VPS" AnyTLS IPv4', '测试 "VPS" TUIC v5 IPv4',
+            '测试 "VPS" REALITY IPv6', '测试 "VPS" Hysteria2 IPv6', '测试 "VPS" AnyTLS IPv6', '测试 "VPS" TUIC v5 IPv6',
+        ])
+        self.assertEqual(proxies[3]['congestion-controller'], 'bbr')
+        self.assertNotIn('ip-version', proxies[0])
+        self.assertEqual(proxies[4]['ip-version'], 'ipv6')
+        cleared = manager.options_to_settings(self.parser.parse_args(['configure', '--secondary-host', '-']), old)
+        self.assertEqual(cleared.secondary_host, '')
+        with self.assertRaisesRegex(manager.DeployError, '不能与主节点地址相同'):
+            manager.options_to_settings(self.parser.parse_args(['configure', '--secondary-host', '1.2.3.4']), cleared)
+
+    def test_legacy_backup_without_secondary_host_migrates_cleanly(self):
+        legacy_data = dataclasses.asdict(self.fresh_settings(['--host', '1.2.3.4']))
+        legacy_data.pop('secondary_host')
+        restored = manager.Settings(**legacy_data).validate()
+        self.assertEqual(restored.secondary_host, '')
+        ip_dual = dataclasses.replace(restored, secondary_host='2001:db8::1')
+        with patch.object(manager, 'discover_address', return_value='9.9.9.9'):
+            migrated = manager.options_to_settings(self.parser.parse_args(['install', '--non-interactive']), ip_dual, migrating=True)
+        self.assertEqual(migrated.host, '9.9.9.9')
+        self.assertEqual(migrated.secondary_host, '')
+        domain_dual = dataclasses.replace(restored, secondary_host='v6.example.com')
+        with patch.object(manager, 'discover_address', return_value='9.9.9.9'):
+            migrated_domain = manager.options_to_settings(self.parser.parse_args(['install', '--non-interactive']), domain_dual, migrating=True)
+        self.assertEqual(migrated_domain.secondary_host, 'v6.example.com')
+
+    def test_menu_configure_updates_subscription_host_secondary_host_and_reality_server(self):
+        old = self.fresh_settings(['--host', '1.2.3.4'])
+        old = dataclasses.replace(old, subscription_host='1.2.3.4', publication='https', subscription_port=443)
+        replies = [
+            '3',                  # 修改节点
+            'reality,tuic',       # 启用协议
+            'jp1',                # 节点名称前缀
+            'jp1.example.com',    # 节点地址
+            '2001:db8::1',        # 第二节点地址
+            '',                   # 订阅域名或 IP（默认跟随新的 jp1.example.com）
+            'http',               # 订阅方式
+            '18080',              # HTTP 订阅端口
+            'sw.example.com',     # REALITY 伪装域名
+            '24443',              # REALITY 端口
+            '24446',              # TUIC v5 端口
+        ]
+        captured = {}
+        def fake_dispatch(options, source):
+            captured['options'] = options
+            return 0
+        with patch.object(manager, 'current_settings', return_value=old), patch.object(
+                manager, 'dispatch', side_effect=fake_dispatch), patch('builtins.input', side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(manager.menu(self.parser, 'installer.sh'), 0)
+        updated = manager.options_to_settings(captured['options'], old)
+        self.assertEqual(updated.name, 'jp1')
+        self.assertEqual(updated.host, 'jp1.example.com')
+        self.assertEqual(updated.secondary_host, '2001:db8::1')
+        self.assertEqual(updated.subscription_host, 'jp1.example.com')
+        self.assertEqual(updated.publication, 'http')
+        self.assertEqual(updated.subscription_port, 18080)
+        self.assertEqual(updated.reality_server, 'sw.example.com')
+        self.assertEqual(updated.ports, {'reality': 24443, 'tuic': 24446})
+
+    def test_menu_configure_keeps_separate_subscription_host_and_clears_secondary(self):
+        old = dataclasses.replace(self.fresh_settings(['--host', '1.2.3.4', '--secondary-host', '2001:db8::1']),
+                                  subscription_host='sub.example.com', publication='https', subscription_port=443)
+        replies = ['3', 'tuic', '', '5.6.7.8', '-', '', '', '24446']
+        captured = {}
+        with patch.object(manager, 'current_settings', return_value=old), patch.object(
+                manager, 'dispatch', side_effect=lambda opts, src: captured.setdefault('options', opts) and 0), patch(
+                    'builtins.input', side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(manager.menu(self.parser, 'installer.sh'), 0)
+        updated = manager.options_to_settings(captured['options'], old)
+        self.assertEqual(updated.host, '5.6.7.8')
+        self.assertEqual(updated.secondary_host, '')
+        self.assertEqual(updated.subscription_host, 'sub.example.com')
+        self.assertEqual(updated.publication, 'https')
+        self.assertEqual(updated.subscription_port, 443)
+        self.assertEqual(updated.ports, {'tuic': 24446})
+
+    def test_binary_version_matching_and_install_upgrade_sync(self):
+        fake_bin = self.root / 'bin'
+        fake_bin.mkdir()
+        (fake_bin / 'sing-box').write_text('bin')
+        (fake_bin / 'caddy').write_text('bin')
+        with patch.object(manager, 'BIN', fake_bin):
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'sing-box version 1.14.7\n', '')):
+                self.assertTrue(manager.binary_matches_pinned('sing-box'))
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'sing-box version 1.14.5\n', '')):
+                self.assertFalse(manager.binary_matches_pinned('sing-box'))
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'v2.11.9 h1:abc\n', '')):
+                self.assertTrue(manager.binary_matches_pinned('caddy'))
+        settings = self.fresh_settings()
+        current = Mock(spec=Path)
+        current.is_symlink.return_value = True
+        current.resolve.return_value = self.root / 'current'
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(manager, 'CURRENT', current))
+            stack.enter_context(patch.object(manager, 'current_settings', return_value=settings))
+            stack.enter_context(patch.object(manager, 'prepare', return_value=1000))
+            stack.enter_context(patch.object(manager, 'options_to_settings', return_value=settings))
+            stack.enter_context(patch.object(manager, 'outdated_generation', return_value=False))
+            stack.enter_context(patch.object(manager, 'is_active', return_value=True))
+            stack.enter_context(patch.object(manager, 'binary_matches_pinned', return_value=False))
+            upgrade = stack.enter_context(patch.object(manager, 'upgrade'))
+            stack.enter_context(patch.object(manager, 'install_manager'))
+            stack.enter_context(patch.object(manager, 'configure_firewall'))
+            stack.enter_context(patch.object(manager, 'set_bbr'))
+            stack.enter_context(patch.object(manager, 'show'))
+            manager.dispatch(self.parser.parse_args(['install', '--non-interactive']), 'installer.sh')
+        upgrade.assert_called_once_with()
+
+    def test_upgrade_command_syncs_units_via_prepare_before_replacing_binaries(self):
+        settings = self.fresh_settings()
+        order = []
+        current = Mock(spec=Path)
+        current.resolve.return_value = self.root / 'current'
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(manager, 'CURRENT', current))
+            stack.enter_context(patch.object(manager, 'ROOT', self.root))
+            stack.enter_context(patch.object(manager, 'current_settings', return_value=settings))
+            stack.enter_context(patch.object(manager, 'prepare', side_effect=lambda: order.append('prepare') or 1000))
+            stack.enter_context(patch.object(manager, 'upgrade', side_effect=lambda: order.append('upgrade')))
+            stack.enter_context(patch.object(manager, 'outdated_generation', return_value=False))
+            stack.enter_context(patch.object(manager, 'install_manager'))
+            stack.enter_context(patch.object(manager, 'configure_firewall'))
+            with contextlib.redirect_stdout(io.StringIO()):
+                manager.dispatch(self.parser.parse_args(['upgrade']), 'installer.sh')
+        self.assertEqual(order, ['prepare', 'upgrade'])
 
 
 if __name__ == '__main__':

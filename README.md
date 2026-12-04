@@ -16,6 +16,7 @@ sudo bash sb.sh install
 | 选项 | 用法 |
 |---|---|
 | `--host` | 指定给节点客户端使用的 IP 或域名，默认检测公网 IP |
+| `--secondary-host` | 可选第二节点地址（如 IPv6），同时生成双栈节点；传 `-` 可清除 |
 | `--subscription-host` | 指定订阅域名或公网 IP，默认沿用节点地址 |
 | `--protocols reality,hysteria2,anytls,tuic` | 自选协议，以逗号分隔 |
 | `--name` | 自定义 Clash 节点名称前缀，默认使用主机名 |
@@ -47,8 +48,8 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 - **节点选择**可手动指定协议，或切换到**自动测速**（按延迟选节点）和**故障转移**（按列表顺序选可用节点）。
 - **AI 服务、YouTube、Netflix、Disney+、Spotify 和 Telegram**各自可选节点，默认跟随「节点选择」。
-- **国内站点**默认直连，匹配常见国内域名和 `.cn`。局域网地址直接访问，其余流量进入「其他流量」并默认跟随「节点选择」。
-- 分组规则随订阅下发。当前 VPS 上的各节点使用同一台服务器的不同协议。
+- **国内站点**默认直连，内置常见国内域名后缀与 `GEOIP,CN`（`no-resolve`）规则；局域网地址直接访问，其余流量进入「其他流量」并默认跟随「节点选择」。
+- 分组规则随订阅下发，并启用 `unified-delay` 统一延迟测速与 TUIC `bbr` 拥塞控制。未设置 `--secondary-host` 时各节点连接同一入口地址；设置 `--secondary-host`（如双栈 VPS 的 IPv6）后会同时生成两套节点并在节点名后缀区分。
 
 ## 日常管理
 
@@ -69,7 +70,7 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 同一台 VPS 重跑安装会沿用原协议选择、凭据和链接，不会自动补装已排除的协议。默认会尝试开启 BBR + fq，使用 `--no-bbr` 可跳过；内核不支持 BBR 时会提示原因，已安装节点仍保留。换机时，把备份传到新 VPS，再使用 `sudo bash ./sing-box-vps.sh install --restore /root/sing-box-vps-backup.json --host 新VPS的公网IP`。如果原订阅使用域名，把域名指向新机后可继续使用旧链接。如果原订阅使用 IP，迁移后重新导入脚本输出的链接。
 
-已有安装下载新版脚本后执行 `sudo bash sb.sh install`，即可更新 `sbv` 管理命令、自动同步本机防火墙规则并按默认设置尝试开启 BBR，同时保留现有节点和订阅。只更新程序和管理命令时，可用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
+已有安装下载新版脚本后执行 `sudo bash sb.sh install`，即可更新 `sbv` 管理命令、同步受管服务与本机防火墙规则、检查并升级过时的受管程序（`sing-box` / `caddy`），并按默认设置尝试开启 BBR，同时保留现有节点和订阅。只更新程序、服务单元和管理命令时，可用新版 Release 的脚本执行 `sudo bash ./sing-box-vps.sh upgrade`。安装器锁定官方 sing-box 和 Caddy 的发行版本，并校验下载文件的 SHA-256。WARP 按域名分流作为后续功能。
 
 ## 构建和验证
 
