@@ -5,6 +5,7 @@ import ast
 from dataclasses import dataclass
 from functools import partial
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ API = 'https://api.github.com'
 VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 SHA256 = re.compile(r'[0-9a-fA-F]{64}')
 MANIFEST_HASH = re.compile(r'([0-9a-fA-F]{64}|[0-9a-fA-F]{128})[ \t]+\*?(\S+)')
-PAGE_SIZE = 100
+PAGE_SIZE = 20
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_ARCHIVE = 128 * 1024 * 1024
 
@@ -64,9 +65,20 @@ def fetch(url, token=None):
         except HTTPError as error:
             if attempt == 2 or error.code not in (429, 500, 502, 503, 504):
                 raise UpdateError(f'Upstream request failed (HTTP {error.code}): {url}') from error
-        except (URLError, TimeoutError, OSError) as error:
+        except (URLError, OSError, IncompleteRead) as error:
             if attempt == 2:
                 raise UpdateError(f'Upstream request failed: {url}: {error}') from error
+        time.sleep(2 ** attempt)
+
+
+def download_json(url, download):
+    for attempt in range(3):
+        data = download(url)
+        try:
+            return json.loads(data)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            if attempt == 2:
+                raise UpdateError(f'Upstream returned invalid JSON: {url}: {error}') from error
         time.sleep(2 ** attempt)
 
 
@@ -75,7 +87,8 @@ def latest_stable(repo, download):
     best_version = None
     page = 1
     while True:
-        releases = json.loads(download(f'{API}/repos/{repo}/releases?per_page={PAGE_SIZE}&page={page}'))
+        url = f'{API}/repos/{repo}/releases?per_page={PAGE_SIZE}&page={page}'
+        releases = download_json(url, download)
         if not isinstance(releases, list) or not all(isinstance(release, dict) for release in releases):
             raise UpdateError(f'{repo}: invalid release list')
         for release in releases:
