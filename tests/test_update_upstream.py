@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -63,9 +64,10 @@ class UpdateUpstreamChecks(unittest.TestCase):
                           f'{NEW_ARM64.upper()} *{self.caddy_assets[1]["name"]}\r\n').encode()
 
     def download(self, url):
+        first_page = f'?per_page={updater.PAGE_SIZE}&page=1'
         queries = {
-            f'{updater.API}/repos/SagerNet/sing-box/releases?per_page=100&page=1': json.dumps(self.sing_box_releases).encode(),
-            f'{updater.API}/repos/caddyserver/caddy/releases?per_page=100&page=1': json.dumps(self.caddy_releases).encode(),
+            f'{updater.API}/repos/SagerNet/sing-box/releases{first_page}': json.dumps(self.sing_box_releases).encode(),
+            f'{updater.API}/repos/caddyserver/caddy/releases{first_page}': json.dumps(self.caddy_releases).encode(),
             self.manifest['browser_download_url']: self.checksums,
         }
         return queries[url]
@@ -79,9 +81,27 @@ class UpdateUpstreamChecks(unittest.TestCase):
         self.assertGreater(updater.stable_version('1.10.0'), updater.stable_version('1.9.100'))
 
     def test_considers_earlier_pages_before_choosing_highest_version(self):
-        download = Mock(side_effect=[json.dumps([release('v1.9.100')] * 100), json.dumps([release('v1.10.0')])])
+        download = Mock(side_effect=[json.dumps([release('v1.9.100')] * updater.PAGE_SIZE),
+                                     json.dumps([release('v1.10.0')])])
         self.assertEqual(updater.latest_stable('SagerNet/sing-box', download)['tag_name'], 'v1.10.0')
         self.assertTrue(download.call_args.args[0].endswith('&page=2'))
+
+    def test_retries_truncated_release_json_on_the_same_page(self):
+        download = Mock(side_effect=[b'[{"tag_name":"v1.', json.dumps(self.sing_box_releases).encode()])
+        with patch.object(updater.time, 'sleep') as sleep:
+            selected = updater.latest_stable('SagerNet/sing-box', download)
+        self.assertEqual(selected['tag_name'], 'v1.10.0')
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(download.call_args_list[0], download.call_args_list[1])
+        sleep.assert_called_once_with(1)
+
+    def test_persistent_truncated_json_identifies_page_and_does_not_write(self):
+        download = Mock(side_effect=lambda url: b'[{"tag_name":"v2.' if 'caddyserver' in url else self.download(url))
+        with patch.object(updater.time, 'sleep'), self.assertRaisesRegex(updater.UpdateError, r'invalid JSON.*caddyserver/caddy/releases\?.*page=1'):
+            updater.update(self.manager, download, report=self.report)
+        self.assertEqual(download.call_count, 4)
+        self.assertEqual(self.manager.read_bytes(), SOURCE)
+        self.assertFalse(self.report.exists())
 
     def test_parses_official_manifest_and_rejects_duplicate_or_malformed_lines(self):
         filenames = [item['name'] for item in self.caddy_assets]
@@ -184,6 +204,14 @@ class UpdateUpstreamChecks(unittest.TestCase):
             self.assertEqual(urlopen.call_args.kwargs['timeout'], 15)
             self.assertEqual(updater.fetch(self.manifest['browser_download_url'], 'test-token'), b'[]')
             self.assertIsNone(urlopen.call_args.args[0].get_header('Authorization'))
+        sleep.assert_called_once_with(1)
+
+    def test_fetch_retries_incomplete_http_body(self):
+        response = Mock()
+        response.read.side_effect = [IncompleteRead(b'[{', 5), b'[]']
+        with patch.object(updater, 'urlopen', side_effect=lambda *args, **kwargs: contextlib.nullcontext(response)) as urlopen, patch.object(updater.time, 'sleep') as sleep:
+            self.assertEqual(updater.fetch(updater.API + '/repos/SagerNet/sing-box/releases'), b'[]')
+        self.assertEqual(urlopen.call_count, 2)
         sleep.assert_called_once_with(1)
 
     def test_cli_passes_github_token_from_environment(self):
