@@ -246,12 +246,14 @@ class InstallDefaultsChecks(unittest.TestCase):
         fake_bin.mkdir()
         (fake_bin / 'sing-box').write_text('bin')
         (fake_bin / 'caddy').write_text('bin')
+        sing_box_version = manager.VERSIONS['sing-box'][1]
+        caddy_version = manager.VERSIONS['caddy'][1]
         with patch.object(manager, 'BIN', fake_bin):
-            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'sing-box version 1.14.7\n', '')):
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, f'sing-box version {sing_box_version}\n', '')):
                 self.assertTrue(manager.binary_matches_pinned('sing-box'))
-            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'sing-box version 1.14.5\n', '')):
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, f'sing-box version {sing_box_version}-rc.1\n', '')):
                 self.assertFalse(manager.binary_matches_pinned('sing-box'))
-            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, 'v2.11.9 h1:abc\n', '')):
+            with patch.object(manager, 'run', return_value=subprocess.CompletedProcess([], 0, f'v{caddy_version} h1:abc\n', '')):
                 self.assertTrue(manager.binary_matches_pinned('caddy'))
         settings = self.fresh_settings()
         current = Mock(spec=Path)

@@ -75,3 +75,12 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 ## 构建和验证
 
 执行 `python3 build.py`，生成 `dist/sing-box-vps.sh` 和 `dist/SHA256SUMS`。订阅测试覆盖官方内核加载配置、原链接读取新内容以及旧令牌失效。Linux CI 还会执行实际安装、重跑、改配置和客户端转发检查。防火墙测试在独立的网络及挂载命名空间内验证 UFW、firewalld、iptables（nft 与 legacy 后端）、原生 nftables 的 IPv4/IPv6 TCP/UDP 通信、重复同步、重载/启动规则恢复、修改端口及卸载清理。
+
+### 上游版本更新
+
+每周一 UTC 03:17 检查 sing-box 和 Caddy 的正式稳定版，只升级 `manager.py` 的 `VERSIONS` 锁定值。Caddy 使用官方校验清单：若清单提供 SHA-512，则先下载并验证发行包，再计算供安装器使用的 SHA-256。sing-box 未单独发布校验清单，使用官方 GitHub Release API 的资产 SHA-256。两种架构的资产和校验值都必须齐全。构建、Shell 语法、校验和、本地单测均通过后，才复用 `chore/bump-upstream-binaries` 分支创建或更新 PR；不自动合并，也不发布 Release。
+
+- 在仓库 **Settings → Actions → General → Workflow permissions** 启用 **Allow GitHub Actions to create and approve pull requests**，并确认组织策略允许所需的 `contents: write` 和 `pull-requests: write`。更新分支需允许工作流推送及更新，不要在该分支手工提交；建议对 `main` 启用分支保护，要求 `linux` / `firewall` 通过和人工审核。
+- 默认 `GITHUB_TOKEN` 推送不会自动触发其他 `push` 工作流，不要假定机器人 PR 上的检查已自动运行。检查 PR 是否需要人工批准运行；也可由维护者关闭后重新打开 PR 来触发 `pull_request`。如需自动触发，可配置仅限本仓库、具有 Contents 和 Pull requests 写权限的细粒度令牌为 Actions secret `UPSTREAM_PR_TOKEN`，不要写入仓库。不论如何触发，都要确认 `linux` / `firewall` 在 PR 最新提交上通过后再人工合并。
+- 工作流进入默认分支后，可在 Actions 手动运行并保留 `dry_run: true`；也可在本地执行 `python3 .github/scripts/update_upstream.py --dry-run`。预演会检查版本和可用的校验信息，但不写文件、不推送、不创建 PR。未发现更新时不创建 PR。
+- 本地运行 `python3 -m unittest discover -s tests -v`。若设置 `SB_VPS_TEST_TOOLS` 使用真实内核，可把 `geoip.metadb` 放在 Mihomo 二进制旁，避免测试时下载 GeoIP 数据。
