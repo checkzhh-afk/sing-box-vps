@@ -1,6 +1,7 @@
 import dataclasses
 import json
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -96,6 +97,9 @@ class SubscriptionChecks(unittest.TestCase):
     def test_engines_can_load_all_protocols(self):
         directory = self.base / 'engines'
         directory.mkdir()
+        geoip = self.tools['mihomo'].with_name('geoip.metadb')
+        if geoip.is_file():
+            shutil.copyfile(geoip, directory / geoip.name)
         manager.write_generation(self.settings, directory, None)
         self.cli('sing-box', 'check', '-c', directory / 'server.json')
         self.cli('mihomo', '-d', directory, '-t', '-f', directory / 'public' / 'clash.yaml')
