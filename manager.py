@@ -331,6 +331,17 @@ LOCAL_NETWORKS = (
     '::1/128', 'fc00::/7', 'fe80::/10',
 )
 PROBE_URL = 'https://www.gstatic.com/generate_204'
+DOMESTIC_GROUP = '国内站点'
+RULES_DATA_URL = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
+RULE_PROVIDERS = {
+    name: {'type': 'http', 'behavior': behavior, 'format': 'mrs',
+           'url': f'{RULES_DATA_URL}/{source}.mrs', 'path': f'./ruleset/{name}.mrs', 'interval': 86400}
+    for name, behavior, source in (
+        ('ads_domain', 'domain', 'geosite/category-ads-all'),
+        ('cn_domain', 'domain', 'geosite/cn'),
+        ('cn_ip', 'ipcidr', 'geoip/cn'),
+    )
+}
 
 
 def ip_rules(networks, target):
@@ -348,17 +359,22 @@ def clash_policy(proxies):
         {'name': '故障转移', 'type': 'fallback', **probe},
     ])
     standard_choices = ['节点选择', *automatic, *node_names, 'DIRECT']
-    rules = ['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT')]
+    rules = ['DOMAIN,sdk.e.qq.com,REJECT-DROP', 'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
+             f'DOMAIN-SUFFIX,volces.com,{DOMESTIC_GROUP}', 'RULE-SET,ads_domain,REJECT']
     for category, domains in SERVICE_DOMAINS.items():
         choices = standard_choices
-        if category == '国内站点':
+        if category == DOMESTIC_GROUP:
             choices = ['DIRECT', *standard_choices[:-1]]
         groups.append({'name': category, 'type': 'select', 'proxies': choices})
+        if category == DOMESTIC_GROUP:
+            continue
         rules.extend(f'DOMAIN-SUFFIX,{domain},{category}' for domain in domains)
         if category == 'Telegram':
             rules.extend(ip_rules(TELEGRAM_NETWORKS, category))
     groups.append({'name': '其他流量', 'type': 'select', 'proxies': standard_choices})
-    rules.extend(['GEOIP,CN,国内站点,no-resolve', 'MATCH,其他流量'])
+    rules.extend(['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT')])
+    rules.extend(f'DOMAIN-SUFFIX,{domain},{DOMESTIC_GROUP}' for domain in SERVICE_DOMAINS[DOMESTIC_GROUP])
+    rules.extend([f'RULE-SET,cn_domain,{DOMESTIC_GROUP}', f'RULE-SET,cn_ip,{DOMESTIC_GROUP}', 'MATCH,其他流量'])
     return groups, rules
 
 
@@ -399,7 +415,16 @@ def clash_config(settings):
               'unified-delay': True}
     if is_ipv6(settings.host) or is_ipv6(settings.secondary_host):
         config['ipv6'] = True
-    config.update({'proxies': proxies, 'proxy-groups': groups, 'rules': rules})
+    domestic_resolvers = ['223.5.5.5', '119.29.29.29']
+    config.update({'dns': {'enable': True, 'respect-rules': True,
+                           'default-nameserver': domestic_resolvers,
+                           'proxy-server-nameserver': domestic_resolvers,
+                           'nameserver': ['https://1.1.1.1/dns-query'],
+                           'nameserver-policy': {
+                               '+.hoopchina.com.cn': domestic_resolvers,
+                               'geosite:cn,private': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+                           }},
+                   'proxies': proxies, 'proxy-groups': groups, 'rule-providers': RULE_PROVIDERS, 'rules': rules})
     # YAML permits JSON flow values, including a mapping as each sequence item.
     lines = []
     for name, value in config.items():

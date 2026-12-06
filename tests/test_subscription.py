@@ -22,6 +22,46 @@ def option_list(settings, **changes):
     return dataclasses.replace(settings, **changes).validate()
 
 
+class ClashPolicyChecks(unittest.TestCase):
+    def test_policy_groups_resolve_their_targets_and_preserve_default_node(self):
+        nodes = [{'name': f'Test {protocol}'} for protocol in manager.PROTOCOLS]
+        names = [node['name'] for node in nodes]
+        groups, rules = manager.clash_policy(nodes)
+        by_name = {group['name']: group for group in groups}
+        self.assertEqual(len(by_name), len(groups))
+        self.assertEqual(by_name['节点选择']['proxies'][:len(names)], names)
+        self.assertEqual(by_name['自动测速']['type'], 'url-test')
+        self.assertEqual(by_name['故障转移']['type'], 'fallback')
+        self.assertEqual(by_name['国内站点']['proxies'][0], 'DIRECT')
+        self.assertEqual(by_name['AI 服务']['proxies'][0], '节点选择')
+        self.assertEqual(by_name['其他流量']['proxies'][0], '节点选择')
+        destinations = set(by_name) | set(names) | {'DIRECT'}
+        for group in groups:
+            self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
+        self.assertIn('DOMAIN-SUFFIX,chatgpt.com,AI 服务', rules)
+        self.assertIn('DOMAIN-SUFFIX,cursor.com,AI 服务', rules)
+        self.assertIn('DOMAIN-SUFFIX,googlevideo.com,YouTube', rules)
+        self.assertIn('IP-CIDR,149.154.160.0/20,Telegram,no-resolve', rules)
+        self.assertIn('DOMAIN-SUFFIX,cn,国内站点', rules)
+        self.assertIn('DOMAIN-SUFFIX,weibo.com,国内站点', rules)
+
+    def test_ads_precede_ai_and_only_volces_direct_precedes_ai(self):
+        _, rules = manager.clash_policy([{'name': 'Test node'}])
+        self.assertEqual(rules[:4], [
+            'DOMAIN,sdk.e.qq.com,REJECT-DROP',
+            'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
+            'DOMAIN-SUFFIX,volces.com,国内站点',
+            'RULE-SET,ads_domain,REJECT',
+        ])
+        ai_rules = [index for index, rule in enumerate(rules) if rule.endswith(',AI 服务')]
+        direct_rules = [index for index, rule in enumerate(rules[4:], 4)
+                        if rule.removesuffix(',no-resolve').endswith((',国内站点', ',DIRECT'))]
+        self.assertGreater(min(ai_rules), 3)
+        self.assertLess(max(ai_rules), min(direct_rules))
+        self.assertFalse(any(rule.startswith('GEOIP,CN,') for rule in rules))
+        self.assertEqual(rules[-3:], ['RULE-SET,cn_domain,国内站点', 'RULE-SET,cn_ip,国内站点', 'MATCH,其他流量'])
+
+
 class SubscriptionChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -60,28 +100,6 @@ class SubscriptionChecks(unittest.TestCase):
         self.assertEqual(updated.hy2_password, old.hy2_password)
         self.assertEqual(updated.credential, old.credential)
 
-    def test_policy_groups_resolve_their_targets_and_preserve_default_node(self):
-        nodes = [{'name': f'Test {protocol}'} for protocol in manager.PROTOCOLS]
-        names = [node['name'] for node in nodes]
-        groups, rules = manager.clash_policy(nodes)
-        by_name = {group['name']: group for group in groups}
-        self.assertEqual(len(by_name), len(groups))
-        self.assertEqual(by_name['节点选择']['proxies'][:len(names)], names)
-        self.assertEqual(by_name['自动测速']['type'], 'url-test')
-        self.assertEqual(by_name['故障转移']['type'], 'fallback')
-        self.assertEqual(by_name['国内站点']['proxies'][0], 'DIRECT')
-        self.assertEqual(by_name['其他流量']['proxies'][0], '节点选择')
-        destinations = set(by_name) | set(names) | {'DIRECT'}
-        for group in groups:
-            self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
-        self.assertIn('DOMAIN-SUFFIX,chatgpt.com,AI 服务', rules)
-        self.assertIn('DOMAIN-SUFFIX,cursor.com,AI 服务', rules)
-        self.assertIn('DOMAIN-SUFFIX,googlevideo.com,YouTube', rules)
-        self.assertIn('IP-CIDR,149.154.160.0/20,Telegram,no-resolve', rules)
-        self.assertIn('DOMAIN-SUFFIX,cn,国内站点', rules)
-        self.assertIn('DOMAIN-SUFFIX,weibo.com,国内站点', rules)
-        self.assertEqual(rules[-2:], ['GEOIP,CN,国内站点,no-resolve', 'MATCH,其他流量'])
-
     def test_existing_yaml_is_regenerated_at_the_same_address(self):
         directory = self.base / 'regenerate'
         directory.mkdir()
@@ -97,9 +115,12 @@ class SubscriptionChecks(unittest.TestCase):
     def test_engines_can_load_all_protocols(self):
         directory = self.base / 'engines'
         directory.mkdir()
-        geoip = self.tools['mihomo'].with_name('geoip.metadb')
-        if geoip.is_file():
-            shutil.copyfile(geoip, directory / geoip.name)
+        geosite = self.tools['mihomo'].with_name('GeoSite.dat')
+        if geosite.is_file():
+            shutil.copyfile(geosite, directory / geosite.name)
+        rulesets = self.tools['mihomo'].parent / 'ruleset'
+        if rulesets.is_dir():
+            shutil.copytree(rulesets, directory / rulesets.name)
         manager.write_generation(self.settings, directory, None)
         self.cli('sing-box', 'check', '-c', directory / 'server.json')
         self.cli('mihomo', '-d', directory, '-t', '-f', directory / 'public' / 'clash.yaml')
