@@ -48,7 +48,8 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 
 - **节点选择**可手动指定协议，或切换到**自动测速**（按延迟选节点）和**故障转移**（按列表顺序选可用节点）。
 - **AI 服务、YouTube、Netflix、Disney+、Spotify 和 Telegram**各自可选节点，默认跟随「节点选择」。
-- **国内站点**默认直连，内置常见国内域名后缀与 `GEOIP,CN`（`no-resolve`）规则；局域网地址直接访问，其余流量进入「其他流量」并默认跟随「节点选择」。
+- **国内站点**默认直连。三条前置定向规则先处理腾讯广告 SDK 和火山引擎域名，其次匹配广告规则，再匹配「AI 服务」等专属分组，最后处理局域网和国内流量；其余流量进入「其他流量」，默认跟随「节点选择」。
+- 广告、国内域名和国内 IP 使用 MetaCubeX 的 `.mrs` 规则集，由 Mihomo 首次下载并每 24 小时检查更新。DNS 查询遵循路由规则，国内及私有域名使用国内 DoH，`hoopchina.com.cn` 单独使用国内 IP DNS。
 - 分组规则随订阅下发，并启用 `unified-delay` 统一延迟测速与 TUIC `bbr` 拥塞控制。未设置 `--secondary-host` 时各节点连接同一入口地址；设置 `--secondary-host`（如双栈 VPS 的 IPv6）后会同时生成两套节点并在节点名后缀区分。
 
 ## 日常管理
@@ -83,4 +84,4 @@ HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名�
 - 在仓库 **Settings → Actions → General → Workflow permissions** 启用 **Allow GitHub Actions to create and approve pull requests**，并确认组织策略允许所需的 `contents: write` 和 `pull-requests: write`。更新分支需允许工作流推送及更新，不要在该分支手工提交；建议对 `main` 启用分支保护，要求 `linux` / `firewall` 通过和人工审核。
 - 默认 `GITHUB_TOKEN` 推送不会自动触发其他 `push` 工作流，不要假定机器人 PR 上的检查已自动运行。检查 PR 是否需要人工批准运行；也可由维护者关闭后重新打开 PR 来触发 `pull_request`。如需自动触发，可配置仅限本仓库、具有 Contents 和 Pull requests 写权限的细粒度令牌为 Actions secret `UPSTREAM_PR_TOKEN`，不要写入仓库。不论如何触发，都要确认 `linux` / `firewall` 在 PR 最新提交上通过后再人工合并。
 - 工作流进入默认分支后，可在 Actions 手动运行并保留 `dry_run: true`；也可在本地执行 `python3 .github/scripts/update_upstream.py --dry-run`。预演会检查版本和可用的校验信息，但不写文件、不推送、不创建 PR。未发现更新时不创建 PR。
-- 本地运行 `python3 -m unittest discover -s tests -v`。若设置 `SB_VPS_TEST_TOOLS` 使用真实内核，可把 `geoip.metadb` 放在 Mihomo 二进制旁，避免测试时下载 GeoIP 数据。
+- 本地运行 `python3 -m unittest discover -s tests -v`。若设置 `SB_VPS_TEST_TOOLS` 使用真实内核，可把 `GeoSite.dat` 和从配置所列 URL 下载的三个 `.mrs` 文件（位于 `ruleset/` 目录）放在 Mihomo 二进制旁，供配置加载测试使用。
