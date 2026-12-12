@@ -247,6 +247,13 @@ def new_tuic_credentials():
     return {'tuic_uuid': str(uuid.uuid4()), 'tuic_password': secrets.token_urlsafe(32)}
 
 
+def default_node_name():
+    """Return a short, readable node prefix derived from the server hostname."""
+    hostname = socket.gethostname().split('.', 1)[0]
+    name = re.sub(r'[^A-Za-z0-9_-]+', '-', hostname).strip('-_')[:12]
+    return name or 'VPS'
+
+
 def legacy_subscription_path(settings):
     return f'/s/{settings.token}/clash.yaml'
 
@@ -981,9 +988,11 @@ def prompt_protocols():
         return ','.join(selected)
 
 
-def prompt_install(options):
+def prompt_install(options, default_name=None):
     if options.protocols is None:
         options.protocols = prompt_protocols()
+    if options.name is None:
+        options.name = ask('节点简称（可自行修改）', default_name or default_node_name())
     if options.subscription_host is None:
         options.subscription_host = ask('订阅域名，回车使用公网 IP', '') or None
     if options.publication is None:
@@ -1004,7 +1013,7 @@ def options_to_settings(options, base=None, migrating=False):
         publication = options.publication or 'https'
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             credentials = make_credentials(BIN / 'sing-box', Path(directory))
-        base = Settings(name=socket.gethostname()[:60], host=host, subscription_host=host, publication=publication,
+        base = Settings(name=default_node_name(), host=host, subscription_host=host, publication=publication,
                         subscription_port=443 if publication == 'https' else 18080,
                         ports={protocol: values[1] for protocol, values in PROTOCOLS.items()},
                         reality_server='addons.mozilla.org', secondary_host=secondary_host, **credentials)
@@ -1150,8 +1159,11 @@ def dispatch(options, source):
     if command == 'install':
         old = current_settings() if CURRENT.is_symlink() else None
         base = read_backup(options.restore) if options.restore else old
-        if base is None and not options.non_interactive and sys.stdin.isatty():
-            prompt_install(options)
+        if not options.non_interactive and sys.stdin.isatty():
+            if base is None:
+                prompt_install(options)
+            elif options.name is None:
+                options.name = ask('节点简称（可自行修改）', base.name)
         gid = prepare()
         settings = options_to_settings(options, base, migrating=old is None and base is not None)
         if old is not None and any(not binary_matches_pinned(name) for name in VERSIONS):

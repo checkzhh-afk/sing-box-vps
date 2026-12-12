@@ -11,7 +11,7 @@ curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/d
 sudo bash sb.sh install
 ```
 
-两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY、Hysteria2、AnyTLS 和 TUIC v5 全部四种协议。交互安装时会列出序号，回车保留全部；输入 `3 4` 或 `3,4` 可排除 AnyTLS 和 TUIC v5，至少保留一种协议。BBR + fq 默认开启，提示时输入 `n` 可跳过。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY、Hysteria2、AnyTLS 和 TUIC v5 全部四种协议。交互安装时会列出序号，回车保留全部；输入 `3 4` 或 `3,4` 可排除 AnyTLS 和 TUIC v5，至少保留一种协议。节点简称默认取主机名的短前缀（最长 12 个字符），安装时可直接修改；无法从主机名提取有效字符时使用 `VPS`。BBR + fq 默认开启，提示时输入 `n` 可跳过。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
 
 | 选项 | 用法 |
 |---|---|
@@ -19,7 +19,7 @@ sudo bash sb.sh install
 | `--secondary-host` | 可选第二节点地址（如 IPv6），同时生成双栈节点；传 `-` 可清除 |
 | `--subscription-host` | 指定订阅域名或公网 IP，默认沿用节点地址 |
 | `--protocols reality,hysteria2,anytls,tuic` | 自选协议，以逗号分隔 |
-| `--name` | 自定义 Clash 节点名称前缀，默认使用主机名 |
+| `--name` | 自定义 Clash 节点名称前缀，默认使用主机名短前缀（最长 12 个字符；无有效字符时为 `VPS`） |
 | `--reality-port`、`--hysteria2-port`、`--anytls-port`、`--tuic-port` | 自定义节点端口 |
 | `--bbr` / `--no-bbr` | 默认在部署成功后启用 BBR + `fq`；`--no-bbr` 跳过设置并保留系统当前状态 |
 | `--http` | 在可达端口托管 HTTP 订阅，默认 TCP 18080，也可用 `--subscription-port` 指定 |

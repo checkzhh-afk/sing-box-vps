@@ -41,6 +41,17 @@ class InstallDefaultsChecks(unittest.TestCase):
         self.assertEqual([inbound['type'] for inbound in manager.sing_box_config(settings, self.root)['inbounds']],
                          ['vless', 'hysteria2', 'anytls', 'tuic'])
 
+    def test_default_node_name_is_short_and_uses_hostname_prefix(self):
+        with patch.object(manager.socket, 'gethostname', return_value='my-vps-123456789.example.net'):
+            self.assertEqual(manager.default_node_name(), 'my-vps-12345')
+            self.assertEqual(self.fresh_settings().name, 'my-vps-12345')
+        with patch.object(manager.socket, 'gethostname', return_value='服务器.example.net'):
+            self.assertEqual(manager.default_node_name(), 'VPS')
+
+    def test_interactive_install_allows_editing_default_node_name(self):
+        options, _ = self.prompt(['', 'my-sg', '', '', ''])
+        self.assertEqual(options.name, 'my-sg')
+
     def test_explicit_protocol_subset_is_respected(self):
         self.assertEqual(self.fresh_settings(['--protocols', 'hysteria2,tuic']).ports,
                          {'hysteria2': 14444, 'tuic': 14446})
@@ -59,7 +70,7 @@ class InstallDefaultsChecks(unittest.TestCase):
         return options, output.getvalue()
 
     def test_enter_keeps_all_protocols_and_enables_bbr(self):
-        options, output = self.prompt(['', '', '', ''])
+        options, output = self.prompt(['', '', '', '', ''])
         self.assertEqual(options.protocols, 'reality,hysteria2,anytls,tuic')
         self.assertTrue(options.bbr)
         self.assertEqual(options.publication, 'https')
@@ -69,30 +80,30 @@ class InstallDefaultsChecks(unittest.TestCase):
     def test_protocol_exclusions_accept_spaces_and_commas(self):
         for selection in ('3 4', '3,4', '3，4', '3, 4', '3 3 4'):
             with self.subTest(selection=selection):
-                options, _ = self.prompt([selection, '', '', ''])
+                options, _ = self.prompt([selection, '', '', '', ''])
                 self.assertEqual(options.protocols, 'reality,hysteria2')
 
     def test_each_protocol_can_be_excluded_by_number(self):
         for number, excluded in enumerate(manager.PROTOCOLS, 1):
             with self.subTest(number=number):
-                options, _ = self.prompt([str(number), '', '', ''])
+                options, _ = self.prompt([str(number), '', '', '', ''])
                 self.assertEqual(options.protocols.split(','), [p for p in manager.PROTOCOLS if p != excluded])
 
     def test_invalid_and_empty_protocol_selections_are_reprompted(self):
-        options, output = self.prompt(['9', 'abc', '1 2 3 4', '1 2 3', '', '', ''])
+        options, output = self.prompt(['9', 'abc', '1 2 3 4', '1 2 3', '', '', '', ''])
         self.assertEqual(options.protocols, 'tuic')
         self.assertIn('序号无效', output)
         self.assertIn('至少保留一个协议', output)
 
     def test_bbr_prompt_can_opt_out_and_reprompts_invalid_input(self):
-        options, output = self.prompt(['', '', '', 'maybe', 'n'])
+        options, output = self.prompt(['', '', '', '', 'maybe', 'n'])
         self.assertFalse(options.bbr)
         self.assertIn('请输入 y 或 n', output)
 
     def test_explicit_flags_skip_corresponding_prompts(self):
         for flag, enabled in (('--bbr', True), ('--no-bbr', False)):
             with self.subTest(flag=flag):
-                options, _ = self.prompt([], ['--protocols', 'tuic', '--subscription-host', 'sub.example.com', '--https', flag])
+                options, _ = self.prompt(['short'], ['--protocols', 'tuic', '--subscription-host', 'sub.example.com', '--https', flag])
                 self.assertEqual(options.protocols, 'tuic')
                 self.assertIs(options.bbr, enabled)
 
