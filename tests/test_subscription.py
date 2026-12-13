@@ -23,43 +23,53 @@ def option_list(settings, **changes):
 
 
 class ClashPolicyChecks(unittest.TestCase):
-    def test_policy_groups_resolve_their_targets_and_preserve_default_node(self):
-        nodes = [{'name': f'Test {protocol}'} for protocol in manager.PROTOCOLS]
+    def test_policy_groups_and_ai_isolation(self):
+        nodes = [{'name': f'Test {protocol}', 'server': 'primary'} for protocol in manager.PROTOCOLS]
         names = [node['name'] for node in nodes]
-        groups, rules = manager.clash_policy(nodes)
+        nodes.append({'name': 'Backup', 'server': 'secondary'})
+        groups, rules = manager.clash_policy(nodes, 'primary')
         by_name = {group['name']: group for group in groups}
-        self.assertEqual(len(by_name), len(groups))
-        self.assertEqual(by_name['节点选择']['proxies'][:len(names)], names)
-        self.assertEqual(by_name['自动测速']['type'], 'url-test')
-        self.assertEqual(by_name['故障转移']['type'], 'fallback')
-        self.assertEqual(by_name['国内站点']['proxies'][0], 'DIRECT')
-        self.assertEqual(by_name['AI 服务']['proxies'][0], '节点选择')
-        self.assertEqual(by_name['其他流量']['proxies'][0], '节点选择')
-        destinations = set(by_name) | set(names) | {'DIRECT'}
+        self.assertEqual(len(by_name), 11)
+        self.assertEqual(by_name[manager.SELECT]['proxies'][0], manager.AUTO)
+        self.assertEqual(by_name[manager.AUTO]['type'], 'url-test')
+        self.assertIn('Backup', by_name[manager.FAILOVER]['proxies'])
+        self.assertEqual(by_name[manager.DOMESTIC_GROUP]['proxies'][0], 'DIRECT')
+        self.assertEqual(by_name[manager.AI]['type'], 'fallback')
+        self.assertEqual(by_name[manager.AI]['proxies'], names)
+        for group, interval in [(manager.AUTO, 180), (manager.FAILOVER, 120), (manager.AI, 60)]:
+            self.assertEqual(by_name[group]['interval'], interval)
+            self.assertEqual(by_name[group]['expected-status'], 204)
+        destinations = set(by_name) | set(names) | {'Backup', 'DIRECT'}
         for group in groups:
             self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
-        self.assertIn('DOMAIN-SUFFIX,chatgpt.com,AI 服务', rules)
-        self.assertIn('DOMAIN-SUFFIX,cursor.com,AI 服务', rules)
-        self.assertIn('DOMAIN-SUFFIX,googlevideo.com,YouTube', rules)
-        self.assertIn('IP-CIDR,149.154.160.0/20,Telegram,no-resolve', rules)
-        self.assertIn('DOMAIN-SUFFIX,cn,国内站点', rules)
-        self.assertIn('DOMAIN-SUFFIX,weibo.com,国内站点', rules)
+        groups, _ = manager.clash_policy(nodes, 'missing')
+        ai = next(g for g in groups if g['name'] == manager.AI)
+        self.assertEqual(ai, {'name': manager.AI, 'type': 'select', 'proxies': ['REJECT']})
 
-    def test_ads_precede_ai_and_only_volces_direct_precedes_ai(self):
-        _, rules = manager.clash_policy([{'name': 'Test node'}])
-        self.assertEqual(rules[:4], [
-            'DOMAIN,sdk.e.qq.com,REJECT-DROP',
-            'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
-            'DOMAIN-SUFFIX,volces.com,国内站点',
-            'RULE-SET,ads_domain,REJECT',
-        ])
-        ai_rules = [index for index, rule in enumerate(rules) if rule.endswith(',AI 服务')]
-        direct_rules = [index for index, rule in enumerate(rules[4:], 4)
-                        if rule.removesuffix(',no-resolve').endswith((',国内站点', ',DIRECT'))]
-        self.assertGreater(min(ai_rules), 3)
-        self.assertLess(max(ai_rules), min(direct_rules))
-        self.assertFalse(any(rule.startswith('GEOIP,CN,') for rule in rules))
-        self.assertEqual(rules[-3:], ['RULE-SET,cn_domain,国内站点', 'RULE-SET,cn_ip,国内站点', 'MATCH,其他流量'])
+    def test_ai_rules_precede_ads_and_domestic(self):
+        _, rules = manager.clash_policy([{'name': 'Test', 'server': 'one'}], 'one')
+        ads = rules.index('RULE-SET,ads_domain,REJECT')
+        for domain in ('claude.ai', 'anthropic.com', 'chatgpt.com', 'gemini.google.com',
+                       'meta.ai', 'muse.ai', 'cursor.com', 'claudeusercontent.com'):
+            self.assertIn(f'DOMAIN-SUFFIX,{domain},{manager.AI}', rules[:ads])
+        self.assertIn(f'DOMAIN,geminiweb-pa.clients.google.com,{manager.AI}', rules[:ads])
+        self.assertIn('DOMAIN-SUFFIX,deepseek.com,DIRECT', rules[:ads])
+        self.assertIn('DOMAIN-SUFFIX,googlevideo.com,📺 YouTube', rules)
+        self.assertIn('IP-CIDR,149.154.160.0/20,📲 Telegram,no-resolve', rules)
+        self.assertIn('DOMAIN-SUFFIX,weibo.com,🎯 国内站点', rules)
+        self.assertEqual(rules[-3:], ['RULE-SET,cn_domain,🎯 国内站点',
+                                     'RULE-SET,cn_ip,🎯 国内站点,no-resolve', 'MATCH,🐟 漏网之鱼'])
+        self.assertTrue(manager.RULE_PROVIDERS['cn_domain']['url'].endswith('/geolocation-cn.mrs'))
+
+    def test_dns_groups_and_bootstrap(self):
+        dns = manager.clash_dns(True)
+        self.assertIn('fake-ip-range6', dns)
+        self.assertNotIn('fake-ip-range6', manager.clash_dns(False))
+        self.assertEqual(dns['fallback'], [])
+        self.assertTrue(all(x.endswith('#' + manager.FAILOVER) for x in dns['nameserver']))
+        self.assertTrue(all(x.startswith('https://') and '#' not in x for x in dns['proxy-server-nameserver']))
+        for name in ['+.anthropic.com', 'geminiweb-pa.clients.google.com', '+.meta.ai']:
+            self.assertTrue(all(x.endswith('#' + manager.AI) for x in dns['nameserver-policy'][name]))
 
 
 class SubscriptionChecks(unittest.TestCase):

@@ -35,6 +35,41 @@ class InstallDefaultsChecks(unittest.TestCase):
         with patch.object(manager, 'ROOT', self.root), patch.object(manager, 'make_credentials', return_value=self.credentials):
             return manager.options_to_settings(options)
 
+    def test_subscription_only_update_and_rollback(self):
+        settings = self.fresh_settings()
+        public = self.root / 'public'
+        public.mkdir()
+        path = public / 'clash.yaml'
+        path.write_bytes(b'old')
+        original = manager.atomic_write
+
+        def local_write(path, data, mode=0o600, gid=None):
+            original(path, data, mode)
+
+        def reply(settings):
+            return Mock(returncode=0, stdout=path.read_text(encoding='utf-8'))
+
+        with patch.object(manager, 'CURRENT', self.root), patch.object(manager, 'atomic_write', local_write), \
+                patch.object(manager, 'response', side_effect=reply), patch.object(manager, 'current_settings', return_value=settings), \
+                patch.object(manager, 'restart_services') as restart, contextlib.redirect_stdout(io.StringIO()):
+            def sub(action):
+                manager.dispatch(self.parser.parse_args(['sub', action]), 'test')
+
+            with self.assertRaises(manager.DeployError):
+                sub('check')
+            sub('update')
+            sub('check')
+            sub('update')
+            self.assertEqual((self.root / 'subscription.previous').read_bytes(), b'old')
+            self.assertEqual(list(public.iterdir()), [path])
+            sub('rollback')
+            self.assertEqual(path.read_bytes(), b'old')
+            with patch.object(manager, 'response', side_effect=[reply(settings), Mock(returncode=1), reply(settings)]):
+                with self.assertRaises(manager.DeployError):
+                    sub('update')
+            self.assertEqual(path.read_bytes(), b'old')
+            restart.assert_not_called()
+
     def test_noninteractive_install_enables_all_four_protocols(self):
         settings = self.fresh_settings()
         self.assertEqual(settings.ports, {'reality': 14443, 'hysteria2': 14444, 'anytls': 14445, 'tuic': 14446})
@@ -171,13 +206,13 @@ class InstallDefaultsChecks(unittest.TestCase):
         self.assertEqual(manager.sing_box_config(old, self.root)['inbounds'][-1]['congestion_control'], 'bbr')
         rendered = manager.clash_config(old)
         parsed = {line.split(':', 1)[0]: json.loads(line.split(':', 1)[1])
-                  for line in rendered.splitlines() if not line.startswith('  - ') and line.split(':', 1)[1].strip()}
+                  for line in rendered.splitlines() if not line.startswith(('#', '  - ')) and line.split(':', 1)[1].strip()}
         self.assertTrue(parsed['unified-delay'])
         self.assertTrue(parsed['ipv6'])
         proxies = [json.loads(line.strip()[2:]) for line in rendered.split('proxies:\n', 1)[1].split('proxy-groups:\n', 1)[0].splitlines()]
         self.assertEqual([p['name'] for p in proxies], [
-            '测试 "VPS" REALITY IPv4', '测试 "VPS" Hysteria2 IPv4', '测试 "VPS" AnyTLS IPv4', '测试 "VPS" TUIC v5 IPv4',
-            '测试 "VPS" REALITY IPv6', '测试 "VPS" Hysteria2 IPv6', '测试 "VPS" AnyTLS IPv6', '测试 "VPS" TUIC v5 IPv6',
+            '测试 "VPS"-4-REAL', '测试 "VPS"-4-HY2', '测试 "VPS"-4-AT', '测试 "VPS"-4-TUIC',
+            '测试 "VPS"-6-REAL', '测试 "VPS"-6-HY2', '测试 "VPS"-6-AT', '测试 "VPS"-6-TUIC',
         ])
         self.assertEqual(proxies[3]['congestion-controller'], 'bbr')
         self.assertNotIn('ip-version', proxies[0])

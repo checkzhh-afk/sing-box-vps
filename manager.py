@@ -299,21 +299,74 @@ def sing_box_config(settings, config_dir):
 
 
 # Domain suffixes are bundled with the profile so the proxy groups work on first import.
+SUBSCRIPTION_VERSION = '0.7.0'
+SHORT_PROTOCOL = {'reality': 'REAL', 'hysteria2': 'HY2', 'anytls': 'AT', 'tuic': 'TUIC'}
+SELECT, AUTO, FAILOVER = '🚀 节点选择', '⚡ 自动测速', '🔄 故障转移'
+AI, DOMESTIC_GROUP, OTHER = '🤖 AI 服务', '🎯 国内站点', '🐟 漏网之鱼'
+# Keep service-specific hosts narrow on shared CDN and cloud platforms.
+AI_DOMAINS = (
+    'ant.dev', 'anthropic.com', 'anthropic.team', 'antspace.dev', 'chatbotclaude.com', 'clau.de',
+    'claude.ai', 'claude.app', 'claude.com', 'claude.dev', 'claude.new', 'claude.site',
+    'claudeacademy.com', 'claudemcpclient.com', 'claudemcpcontent.com', 'claudepages.dev',
+    'claudestudio.com', 'claudeusercontent.com', 'chat.com', 'chatgpt.com', 'chatgpt.site', 'crixet.com',
+    'oaistatic.com', 'oaistatsig.com', 'oaiusercontent.com', 'openai.com', 'openai.org',
+    'openaimerge.com', 'searchgpt.com', 'sora.com', 'openai.com.cdn.cloudflare.net',
+    'chatgpt.livekit.cloud', 'deepmind.com', 'deepmind.google', 'geller-pa.googleapis.com',
+    'generativelanguage.googleapis.com', 'proactivebackend-pa.googleapis.com',
+    'robinfrontend-pa.googleapis.com', 'ai.google.dev', 'generativeai.google', 'makersuite.google.com',
+    'ai.studio', 'aistudio.google.com', 'bard.google.com', 'gemini.google', 'gemini.google.com',
+    'gemini.gstatic.com', 'labstailwind.pa.googleapis.com', 'notebook.google', 'notebook.google.com',
+    'notebooklm.google', 'notebooklm.google.com', 'jules.google', 'jules.google.com', 'labs.google',
+    'labs.google.com', 'flow.google', 'flow.google.com', 'aisandbox-pa.googleapis.com',
+    'aicode.googleapis.com', 'aida.googleapis.com', 'opal.google', 'opal.google.com',
+    'antigravity.google', 'antigravity.google.com', 'antigravity-unleash.goog', 'stitch.withgoogle.com',
+    'gemma.ai', 'githubcopilot.com', 'cursor-cdn.com', 'cursor.com', 'cursor.sh', 'cursorapi.com',
+    'cursorvm.com', 'codeium.com', 'codeiumdata.com', 'windsurf.build', 'windsurf.com', 'perplexity.ai',
+    'perplexity.com', 'pplx.ai', 'grok.com', 'grok.x.com', 'grokbot.com', 'grokipedia.com', 'x.ai',
+    'copilot.microsoft.com', 'copilot.cloud.microsoft', 'api.githubcopilot.com', 'mistral.ai',
+    'cohere.com', 'poe.com', 'replicate.com', 'z.ai', 'meta.ai', 'ai.meta.com', 'meta.com', 'llama.com',
+    'muse.ai', 'metaaiusercontent.com', 'metaaivm.com', 'vibes.ai', 'cohere.ai', 'poecdn.net', 'ai.com',
+    'openrouter.ai', 'midjourney.com', 'midjourney.net', 'huggingface.co', 'hf.co', 'hf.space',
+    'groq.com', 'cerebras.ai', 'replicate.delivery', 'manus.im', 'manuscdn.com', 'kiro.dev', 'cline.bot',
+    'devin.ai', 'opencode.ai', 'coderabbit.ai', 'jetbrains.ai', 'grazie.ai', 'deepwiki.com',
+    'deepwiki.org', 'duck.ai', 'arena.ai', 'lmstudio.ai', 'ollama.com', 'novelai.net', 'jasper.ai',
+    'runwayml.com', 'suno.com', 'suno.ai', 'elevenlabs.io', 'stability.ai', 'character.ai', 'you.com',
+    'copilot.com', 'copilot-stg.com', 'copilot.microsoft365.com', 'gateway.ai.cloudflare.com',
+    'hcaptcha.com',
+)
+AI_HOSTS = (
+    'servd-anthropic-website.b-cdn.net', 'openaiapi-site.azureedge.net',
+    'openaiassets.blob.core.windows.net', 'openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net',
+    'openaicom.imgix.net', 'openaicomproductionae4b.blob.core.windows.net',
+    'production-openaicom-storage.azureedge.net', 'alkalicore-pa.clients.google.com',
+    'alkalicore-pa.clients6.google.com', 'alkalimakersuite-pa.clients.google.com',
+    'alkalimakersuite-pa.clients6.google.com', 'webchannel-alkalimakersuite-pa.clients.google.com',
+    'webchannel-alkalimakersuite-pa.clients6.google.com', 'geminiweb-pa.clients.google.com',
+    'geminiweb-pa.clients6.google.com', 'appsgenaiserver-pa.clients.google.com',
+    'appsgenaiserver-pa.clients6.google.com', 'appsgenaiserver-pa.googleapis.com',
+    'cloudaicompanion.googleapis.com', 'cloudcode-pa.googleapis.com', 'daily-cloudcode-pa.googleapis.com',
+    'notebooklm-pa.googleapis.com', 'notebooklm.googleapis.com', 'aicode.clients.google.com',
+    'aicode.clients6.google.com', 'antigravity-pa.googleapis.com', 'antigravity.googleapis.com',
+    'antigravity.static.usercontent.goog', 'copilot-proxy.githubusercontent.com',
+    'copilot-workspace.githubnext.com', 'production-copilot-host-westus.webpubsub.azure.com',
+    'copilotprodattachments.blob.core.windows.net', 'ppl-ai-file-upload.s3.amazonaws.com',
+    'pplx-res.cloudinary.com', 'challenges.cloudflare.com', 'grazie.aws.intellij.net',
+    'coderabbit.gallery.vsassets.io', 'o1158394.ingest.us.sentry.io',
+)
+DOMESTIC_AI = (
+    'deepseek.com', 'deepseek.ai', 'kimi.com', 'kimi.ai', 'moonshot.cn', 'moonshot.ai', 'qwen.ai',
+    'qwen.com', 'qwenlm.ai', 'chatglm.cn', 'bigmodel.cn', 'yuanbao.tencent.com', 'hunyuan.tencent.com',
+    'tongyi.com', 'qianwen.com', 'dashscope.aliyuncs.com', 'wenxin.baidu.com', 'yiyan.baidu.com',
+    'doubao.com',
+)
 SERVICE_DOMAINS = {
-    'AI 服务': ('openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'sora.com',
-               'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'gemini.google.com',
-               'aistudio.google.com', 'generativelanguage.googleapis.com', 'ai.google.dev',
-               'notebooklm.google.com', 'notebooklm.google', 'copilot.microsoft.com',
-               'copilot.cloud.microsoft', 'api.githubcopilot.com', 'cursor.com', 'cursor.sh',
-               'windsurf.com', 'grok.com', 'x.ai', 'mistral.ai', 'groq.com', 'perplexity.ai',
-               'huggingface.co'),
-    'YouTube': ('youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
+    '📺 YouTube': ('youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
                 'youtube-nocookie.com', 'youtubei.googleapis.com'),
-    'Netflix': ('netflix.com', 'nflximg.com', 'nflximg.net', 'nflxvideo.net', 'nflxso.net', 'nflxext.com'),
-    'Disney+': ('disneyplus.com', 'disney-plus.net', 'disneystreaming.com', 'bamgrid.com', 'dssott.com'),
-    'Spotify': ('spotify.com', 'spoti.fi', 'scdn.co', 'spotifycdn.com'),
-    'Telegram': ('telegram.org', 't.me', 'telegra.ph', 'telegram.me', 'telegram.dog', 'telesco.pe'),
-    '国内站点': ('cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'tencent.com', 'gtimg.com', 'qcloud.com',
+    '🎬 Netflix': ('netflix.com', 'nflximg.com', 'nflximg.net', 'nflxvideo.net', 'nflxso.net', 'nflxext.com'),
+    '🏰 Disney+': ('disneyplus.com', 'disney-plus.net', 'disneystreaming.com', 'bamgrid.com', 'dssott.com'),
+    '🎵 Spotify': ('spotify.com', 'spoti.fi', 'scdn.co', 'spotifycdn.com'),
+    '📲 Telegram': ('telegram.org', 't.me', 'telegra.ph', 'telegram.me', 'telegram.dog', 'telesco.pe'),
+    DOMESTIC_GROUP: ('cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'tencent.com', 'gtimg.com', 'qcloud.com',
                 'weixin.com', 'wechat.com', 'bilibili.com', 'bilivideo.com', 'hdslb.com', 'taobao.com',
                 'tmall.com', 'alicdn.com', 'alipay.com', 'jd.com', 'jdcdn.com', 'pinduoduo.com',
                 'yangkeduo.com', '163.com', '126.net', 'netease.com', 'youku.com', 'iqiyi.com',
@@ -338,14 +391,13 @@ LOCAL_NETWORKS = (
     '::1/128', 'fc00::/7', 'fe80::/10',
 )
 PROBE_URL = 'https://www.gstatic.com/generate_204'
-DOMESTIC_GROUP = '国内站点'
 RULES_DATA_URL = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
 RULE_PROVIDERS = {
     name: {'type': 'http', 'behavior': behavior, 'format': 'mrs',
-           'url': f'{RULES_DATA_URL}/{source}.mrs', 'path': f'./ruleset/{name}.mrs', 'interval': 86400}
+           'url': f'{RULES_DATA_URL}/{source}.mrs', 'path': f'./ruleset/sbv-{name}.mrs', 'interval': 86400}
     for name, behavior, source in (
         ('ads_domain', 'domain', 'geosite/category-ads-all'),
-        ('cn_domain', 'domain', 'geosite/cn'),
+        ('cn_domain', 'domain', 'geosite/geolocation-cn'),
         ('cn_ip', 'ipcidr', 'geoip/cn'),
     )
 }
@@ -356,43 +408,69 @@ def ip_rules(networks, target):
             for network in networks]
 
 
-def clash_policy(proxies):
-    node_names = [proxy['name'] for proxy in proxies]
-    automatic = ['自动测速', '故障转移']
-    groups = [{'name': '节点选择', 'type': 'select', 'proxies': node_names + automatic + ['DIRECT']}]
-    probe = {'proxies': node_names, 'url': PROBE_URL, 'interval': 300, 'timeout': 5000, 'lazy': True}
-    groups.extend([
-        {'name': '自动测速', 'type': 'url-test', 'tolerance': 60, **probe},
-        {'name': '故障转移', 'type': 'fallback', **probe},
-    ])
-    standard_choices = ['节点选择', *automatic, *node_names, 'DIRECT']
-    rules = ['DOMAIN,sdk.e.qq.com,REJECT-DROP', 'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
-             f'DOMAIN-SUFFIX,volces.com,{DOMESTIC_GROUP}', 'RULE-SET,ads_domain,REJECT']
+def clash_policy(proxies, primary):
+    names = [node['name'] for node in proxies]
+    # A secondary address may point at a different exit, even on dual-stack deployments.
+    trusted = [node['name'] for node in proxies if node['server'] == primary]
+    probe = {'url': PROBE_URL, 'expected-status': 204, 'timeout': 5000, 'lazy': False}
+    groups = [
+        {'name': SELECT, 'type': 'select', 'proxies': [AUTO, FAILOVER, *names, 'DIRECT']},
+        {'name': AUTO, 'type': 'url-test', 'proxies': names, 'interval': 180, 'tolerance': 60, **probe},
+        {'name': FAILOVER, 'type': 'fallback', 'proxies': names, 'interval': 120, **probe},
+        {'name': AI, 'type': 'fallback', 'proxies': trusted, 'interval': 60, **probe} if trusted else
+        {'name': AI, 'type': 'select', 'proxies': ['REJECT']},
+    ]
+    standard_choices = [SELECT, AUTO, FAILOVER, *names, 'DIRECT']
+    rules = [f'DOMAIN-SUFFIX,{domain},{AI}' for domain in AI_DOMAINS]
+    rules.extend(f'DOMAIN,{host},{AI}' for host in AI_HOSTS)
+    rules.append(rf'DOMAIN-REGEX,^chatgpt-async-webps-prod-[a-z0-9-]+-[0-9]+\.webpubsub\.azure\.com$,{AI}')
+    rules.extend(f'DOMAIN-SUFFIX,{domain},DIRECT' for domain in DOMESTIC_AI)
+    rules.extend(['DOMAIN,sdk.e.qq.com,REJECT-DROP', 'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
+                  f'DOMAIN-SUFFIX,volces.com,{DOMESTIC_GROUP}', 'RULE-SET,ads_domain,REJECT'])
     for category, domains in SERVICE_DOMAINS.items():
-        choices = standard_choices
-        if category == DOMESTIC_GROUP:
-            choices = ['DIRECT', *standard_choices[:-1]]
-        groups.append({'name': category, 'type': 'select', 'proxies': choices})
         if category == DOMESTIC_GROUP:
             continue
+        groups.append({'name': category, 'type': 'select', 'proxies': standard_choices})
         rules.extend(f'DOMAIN-SUFFIX,{domain},{category}' for domain in domains)
-        if category == 'Telegram':
+        if category == '📲 Telegram':
             rules.extend(ip_rules(TELEGRAM_NETWORKS, category))
-    groups.append({'name': '其他流量', 'type': 'select', 'proxies': standard_choices})
+    groups.append({'name': DOMESTIC_GROUP, 'type': 'select', 'proxies': ['DIRECT', *standard_choices[:-1]]})
+    groups.append({'name': OTHER, 'type': 'select', 'proxies': standard_choices})
     rules.extend(['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT')])
     rules.extend(f'DOMAIN-SUFFIX,{domain},{DOMESTIC_GROUP}' for domain in SERVICE_DOMAINS[DOMESTIC_GROUP])
-    rules.extend([f'RULE-SET,cn_domain,{DOMESTIC_GROUP}', f'RULE-SET,cn_ip,{DOMESTIC_GROUP}', 'MATCH,其他流量'])
+    rules.extend([f'RULE-SET,cn_domain,{DOMESTIC_GROUP}', f'RULE-SET,cn_ip,{DOMESTIC_GROUP},no-resolve',
+                  f'MATCH,{OTHER}'])
     return groups, rules
 
 
 def proxy_endpoints(settings):
     if not settings.secondary_host:
         return [(settings.host, '')]
-    primary_tag = 'IPv6' if is_ipv6(settings.host) else ('IPv4' if is_ip(settings.host) else '主')
-    secondary_tag = 'IPv6' if is_ipv6(settings.secondary_host) else ('IPv4' if is_ip(settings.secondary_host) else '备用')
-    if primary_tag == secondary_tag:
-        primary_tag, secondary_tag = '主', '备用'
-    return [(settings.host, f' {primary_tag}'), (settings.secondary_host, f' {secondary_tag}')]
+    hosts = (settings.host, settings.secondary_host)
+    if all(map(is_ip, hosts)) and is_ipv6(hosts[0]) != is_ipv6(hosts[1]):
+        return [(host, '-6' if is_ipv6(host) else '-4') for host in hosts]
+    return [(hosts[0], '-1'), (hosts[1], '-2')]
+
+
+def clash_dns(ipv6):
+    def doh(group):
+        return [f'https://{ip}/dns-query#{group}' for ip in ('1.1.1.1', '1.0.0.1')]
+
+    # A hostname endpoint needs independent bootstrap DNS before any proxy is usable.
+    direct = ['https://223.5.5.5/dns-query']
+    policy = {f'+.{domain}': doh(AI) for domain in AI_DOMAINS}
+    policy.update({host: doh(AI) for host in AI_HOSTS})
+    policy['+.webpubsub.azure.com'] = doh(AI)
+    dns = {'enable': True, 'enhanced-mode': 'fake-ip', 'respect-rules': False, 'ipv6': ipv6,
+           'default-nameserver': direct, 'proxy-server-nameserver': direct,
+           'nameserver': doh(FAILOVER), 'nameserver-policy': policy,
+           'direct-nameserver': direct, 'direct-nameserver-follow-policy': False, 'fallback': [],
+           'fake-ip-filter': ['*.lan', '*.local', '*.arpa', 'time.*.com', 'ntp.*.com',
+                              '+.market.xiaomi.com', 'localhost.ptlogin2.qq.com', '*.msftncsi.com',
+                              'www.msftconnecttest.com']}
+    if ipv6:
+        dns['fake-ip-range6'] = 'fd00:198:18::1/64'
+    return dns
 
 
 def clash_config(settings):
@@ -400,7 +478,7 @@ def clash_config(settings):
     proxies = []
     for endpoint, suffix in proxy_endpoints(settings):
         for protocol in enabled_protocols(settings):
-            proxy = {'name': f'{settings.name} {PROTOCOLS[protocol][0]}{suffix}', 'server': endpoint,
+            proxy = {'name': f'{settings.name}{suffix}-{SHORT_PROTOCOL[protocol]}', 'server': endpoint,
                      'port': settings.ports[protocol], 'udp': True}
             if is_ipv6(endpoint):
                 proxy['ip-version'] = 'ipv6'
@@ -417,23 +495,13 @@ def clash_config(settings):
                 password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
                 proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
             proxies.append(proxy)
-    groups, rules = clash_policy(proxies)
+    groups, rules = clash_policy(proxies, settings.host)
+    ipv6 = is_ipv6(settings.host) or is_ipv6(settings.secondary_host)
     config = {'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning',
-              'unified-delay': True}
-    if is_ipv6(settings.host) or is_ipv6(settings.secondary_host):
-        config['ipv6'] = True
-    domestic_resolvers = ['223.5.5.5', '119.29.29.29']
-    config.update({'dns': {'enable': True, 'respect-rules': True,
-                           'default-nameserver': domestic_resolvers,
-                           'proxy-server-nameserver': domestic_resolvers,
-                           'nameserver': ['https://1.1.1.1/dns-query'],
-                           'nameserver-policy': {
-                               '+.hoopchina.com.cn': domestic_resolvers,
-                               'geosite:cn,private': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-                           }},
-                   'proxies': proxies, 'proxy-groups': groups, 'rule-providers': RULE_PROVIDERS, 'rules': rules})
+              'unified-delay': True, 'ipv6': ipv6, 'dns': clash_dns(ipv6), 'proxies': proxies,
+              'proxy-groups': groups, 'rule-providers': RULE_PROVIDERS, 'rules': rules}
     # YAML permits JSON flow values, including a mapping as each sequence item.
-    lines = []
+    lines = [f'# sing-box-vps subscription v{SUBSCRIPTION_VERSION}']
     for name, value in config.items():
         if isinstance(value, list):
             lines.append(f'{name}:')
@@ -730,6 +798,52 @@ def response(settings, path=None):
                f'{host}:{port}:127.0.0.1:{port}', url, capture=True, allow_failure=True, timeout=7)
 
 
+def manage_subscription(settings, action):
+    generation = CURRENT.resolve(strict=True)
+    public = generation / 'public'
+    path = public / 'clash.yaml'
+    previous = generation / 'subscription.previous'
+    if public.is_symlink() or path.is_symlink() or previous.is_symlink():
+        raise DeployError('订阅文件路径异常，已停止。')
+    current = path.read_text(encoding='utf-8')
+    expected = clash_config(settings)
+
+    def verify(content):
+        try:
+            result = response(settings)
+        except subprocess.TimeoutExpired:
+            raise DeployError('本机订阅响应超时。') from None
+        if result.returncode or result.stdout != content:
+            raise DeployError('本机订阅响应与预期不一致。')
+
+    verify(current)
+    if action == 'check':
+        if current != expected:
+            raise DeployError('订阅可读取，但与当前脚本模板不同。请检查自定义配置或执行 sub update。')
+        print(f'订阅 v{SUBSCRIPTION_VERSION} 与本机响应一致。')
+        return
+    if action == 'rollback':
+        if not previous.is_file():
+            raise DeployError('当前部署没有可回滚的订阅备份。')
+        target = previous.read_text(encoding='utf-8')
+    else:
+        target = expected
+    if current == target:
+        print('订阅无需变更。')
+        return
+    gid = generation.stat().st_gid
+    if action == 'update':
+        atomic_write(previous, current)
+    try:
+        atomic_write(path, target, 0o640, gid)
+        verify(target)
+    except (Exception, KeyboardInterrupt):
+        atomic_write(path, current, 0o640, gid)
+        verify(current)
+        raise
+    print('订阅已回滚。' if action == 'rollback' else f'订阅已更新至 v{SUBSCRIPTION_VERSION}。')
+
+
 def show(settings):
     print('\nClash / Mihomo 订阅链接，请私下保存。\n' + subscription_url(settings))
     print('\n当前节点和订阅使用的入站端口')
@@ -948,6 +1062,7 @@ def parser_for_commands():
                      help='跳过 BBR + fq 设置，保留系统当前设置')
     install.add_argument('--non-interactive', action='store_true', help='使用参数和默认值，无需回答问题')
     set_options(commands.add_parser('configure', help='修改协议、地址、名称或端口'))
+    commands.add_parser('sub', help='单独维护订阅').add_argument('action', choices=('check', 'update', 'rollback'))
     commands.add_parser('show', help='显示 Clash 订阅和端口')
     commands.add_parser('status', help='检查服务、端口、订阅内容和证书')
     commands.add_parser('logs', help='查看近期日志')
@@ -1183,7 +1298,9 @@ def dispatch(options, source):
             print('证书签发完成后即可导入。若持续失败，请检查 TCP 443 的外部可达性并运行 sbv status。')
         return 0
     settings = current_settings()
-    if command == 'show':
+    if command == 'sub':
+        manage_subscription(settings, options.action)
+    elif command == 'show':
         show(settings)
     elif command == 'firewall':
         configure_firewall(settings, strict=True, persist=not options.boot)
