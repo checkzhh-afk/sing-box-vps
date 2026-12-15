@@ -133,16 +133,57 @@ def is_ipv6(host):
         return False
 
 
-def discover_address():
-    for url in ('https://api.ipify.org', 'https://api64.ipify.org'):
-        reply = run('curl', '-fsS', '--max-time', '8', url, capture=True, allow_failure=True)
+def discover_addresses():
+    found = {}
+    for family, url in ((4, 'https://api.ipify.org'), (6, 'https://api64.ipify.org')):
+        reply = run('curl', f'-{family}', '--noproxy', '*', '-fsS', '--max-time', '6',
+                    url, capture=True, allow_failure=True)
+        if reply.returncode:
+            continue
         try:
             address = ipaddress.ip_address(reply.stdout.strip())
         except ValueError:
             continue
-        if address.is_global:
-            return address.compressed
-    raise DeployError('未能识别公网 IP，请用 --host 指定节点地址。')
+        if address.version == family and address.is_global and not address.is_multicast:
+            found[family] = address.compressed
+    return found
+
+
+def discover_address():
+    found = discover_addresses()
+    if not found:
+        raise DeployError('未能识别公网 IP，请用 --host 指定节点地址。')
+    return next(iter(found.values()))
+
+
+def choose_endpoints(options, interactive):
+    if options.host or options.secondary_host is not None:
+        if options.dual_stack:
+            raise DeployError('--dual-stack 自动检测两个地址，不能同时指定手动入口。')
+        return
+    if not interactive and not options.dual_stack:
+        return
+    found = discover_addresses()
+    if options.dual_stack:
+        if len(found) != 2:
+            raise DeployError('没有同时检测到公网 IPv4 和 IPv6。可显式指定两个入口或选择单入口。')
+        options.host, options.secondary_host = found[4], found[6]
+        return
+    for family, address in found.items():
+        print(f'检测到 IPv{family} 出口 {address}，请确认它也能作为公网入口。')
+    choices = {str(n): (addr, None) for n, addr in found.items()}
+    if len(found) == 2:
+        choices['46'] = (found[4], found[6])
+    if choices:
+        while True:
+            value = ask('入口选择（' + ' / '.join(choices) + '，46 为双栈，m 手动输入）', next(iter(choices)))
+            if value in choices:
+                options.host, options.secondary_host = choices[value]
+                return
+            if value.lower() == 'm':
+                break
+    options.host = check_host(input('主入口 IP 或域名 ').strip())
+    options.secondary_host = input('第二入口 IP 或域名，回车跳过 ').strip() or None
 
 
 @dataclasses.dataclass
@@ -166,11 +207,14 @@ class Settings:
     tuic_uuid: str = ''
     tuic_password: str = ''
     secondary_host: str = ''
+    template: str = 'basic'  # Existing deployments without an explicit choice.
 
     def validate(self):
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 60 or any(
                 ord(char) < 32 or ord(char) == 127 for char in self.name):
             raise DeployError('节点名称须为 1 至 60 个可显示字符。')
+        if self.template not in ('basic', 'enhanced'):
+            raise DeployError('订阅模板须为 basic 或 enhanced。')
         self.host = check_host(self.host)
         if not isinstance(self.secondary_host, str):
             raise DeployError('第二节点地址格式无效。')
@@ -299,7 +343,7 @@ def sing_box_config(settings, config_dir):
 
 
 # Domain suffixes are bundled with the profile so the proxy groups work on first import.
-SUBSCRIPTION_VERSION = '0.7.0'
+SUBSCRIPTION_VERSION = '0.8.0'
 SHORT_PROTOCOL = {'reality': 'REAL', 'hysteria2': 'HY2', 'anytls': 'AT', 'tuic': 'TUIC'}
 SELECT, AUTO, FAILOVER = '🚀 节点选择', '⚡ 自动测速', '🔄 故障转移'
 AI, DOMESTIC_GROUP, OTHER = '🤖 AI 服务', '🎯 国内站点', '🐟 漏网之鱼'
@@ -335,6 +379,7 @@ AI_DOMAINS = (
     'hcaptcha.com',
 )
 AI_HOSTS = (
+    'accounts.google.com', 'accounts.gstatic.com', 'oauth2.googleapis.com',
     'servd-anthropic-website.b-cdn.net', 'openaiapi-site.azureedge.net',
     'openaiassets.blob.core.windows.net', 'openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net',
     'openaicom.imgix.net', 'openaicomproductionae4b.blob.core.windows.net',
@@ -388,7 +433,7 @@ TELEGRAM_NETWORKS = (
 )
 LOCAL_NETWORKS = (
     '10.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
-    '::1/128', 'fc00::/7', 'fe80::/10',
+    '::1/128', 'fe80::/10',
 )
 PROBE_URL = 'https://www.gstatic.com/generate_204'
 RULES_DATA_URL = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
@@ -403,30 +448,72 @@ RULE_PROVIDERS = {
 }
 
 
+GITHUB = '💻 GitHub'
+DOWNLOAD = '📥 大文件下载'
+APP_RULES = {
+    'youtube': '📺 YouTube', 'netflix': '🎬 Netflix', 'disney': '🏰 Disney+',
+    'spotify': '🎵 Spotify', 'telegram': '📲 Telegram', 'github': GITHUB,
+}
+EXTRA_SOURCES = {
+    **{key: f'geosite/{key}' for key in APP_RULES},
+    'telegram_ip': 'geoip/telegram', 'ai': 'geosite/category-ai-!cn',
+    'apple_cn': 'geosite/apple@cn', 'microsoft_cn': 'geosite/microsoft@cn',
+    'apple': 'geosite/apple', 'microsoft': 'geosite/microsoft',
+}
+
+
+def rule_providers(template):
+    providers = RULE_PROVIDERS.copy()
+    if template == 'enhanced':
+        for name, source in EXTRA_SOURCES.items():
+            providers[name] = {
+                'type': 'http', 'format': 'mrs', 'interval': 86400,
+                'behavior': 'ipcidr' if source.startswith('geoip/') else 'domain',
+                'url': f'{RULES_DATA_URL}/{source}.mrs', 'path': f'./ruleset/sbv-{name}.mrs',
+            }
+    return providers
+
+
 def ip_rules(networks, target):
     return [f'{"IP-CIDR6" if ":" in network else "IP-CIDR"},{network},{target},no-resolve'
             for network in networks]
 
 
-def clash_policy(proxies, primary):
+def clash_policy(proxies, primary, template='basic'):
     names = [node['name'] for node in proxies]
     # A secondary address may point at a different exit, even on dual-stack deployments.
     trusted = [node['name'] for node in proxies if node['server'] == primary]
-    probe = {'url': PROBE_URL, 'expected-status': 204, 'timeout': 5000, 'lazy': False}
     groups = [
         {'name': SELECT, 'type': 'select', 'proxies': [AUTO, FAILOVER, *names, 'DIRECT']},
-        {'name': AUTO, 'type': 'url-test', 'proxies': names, 'interval': 180, 'tolerance': 60, **probe},
-        {'name': FAILOVER, 'type': 'fallback', 'proxies': names, 'interval': 120, **probe},
-        {'name': AI, 'type': 'fallback', 'proxies': trusted, 'interval': 60, **probe} if trusted else
-        {'name': AI, 'type': 'select', 'proxies': ['REJECT']},
+        {'name': AUTO, 'type': 'url-test', 'proxies': names, 'interval': 180, 'tolerance': 80,
+         'url': PROBE_URL, 'expected-status': 204, 'timeout': 5000, 'lazy': False},
+        {'name': FAILOVER, 'type': 'fallback', 'proxies': names, 'interval': 120,
+         'url': 'https://cp.cloudflare.com/generate_204', 'expected-status': 204, 'timeout': 5000, 'lazy': True},
+        {'name': AI, 'type': 'fallback', 'proxies': trusted, 'interval': 180,
+         'url': 'https://chatgpt.com/robots.txt', 'expected-status': 200, 'timeout': 5000, 'lazy': False}
+        if trusted else {'name': AI, 'type': 'select', 'proxies': ['REJECT']},
     ]
     standard_choices = [SELECT, AUTO, FAILOVER, *names, 'DIRECT']
-    rules = [f'DOMAIN-SUFFIX,{domain},{AI}' for domain in AI_DOMAINS]
+    rules = ['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,lan,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT',
+             'DOMAIN-SUFFIX,home.arpa,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT'),
+             'AND,((IP-CIDR6,fc00::/7,no-resolve),(NOT,((IP-CIDR6,fd00:198:18::/64,no-resolve)))),DIRECT']
+    rules.extend(f'DOMAIN-SUFFIX,{domain},{AI}' for domain in AI_DOMAINS)
     rules.extend(f'DOMAIN,{host},{AI}' for host in AI_HOSTS)
     rules.append(rf'DOMAIN-REGEX,^chatgpt-async-webps-prod-[a-z0-9-]+-[0-9]+\.webpubsub\.azure\.com$,{AI}')
     rules.extend(f'DOMAIN-SUFFIX,{domain},DIRECT' for domain in DOMESTIC_AI)
     rules.extend(['DOMAIN,sdk.e.qq.com,REJECT-DROP', 'DOMAIN-SUFFIX,apmplus.volces.com,REJECT-DROP',
                   f'DOMAIN-SUFFIX,volces.com,{DOMESTIC_GROUP}', 'RULE-SET,ads_domain,REJECT'])
+    if template == 'enhanced':
+        groups.extend({'name': name, 'type': 'select', 'proxies': standard_choices}
+                      for name in (GITHUB, DOWNLOAD))
+        rules.append(f'RULE-SET,ai,{AI}')
+        rules.extend(f'DOMAIN,{host},{DOWNLOAD}' for host in (
+            'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
+            'github-releases.githubusercontent.com', 'downloads.sourceforge.net'))
+        rules.extend([f'DOMAIN-SUFFIX,github.com,{GITHUB}', f'DOMAIN-SUFFIX,githubusercontent.com,{GITHUB}'])
+        rules.extend(f'RULE-SET,{name},{target}' for name, target in APP_RULES.items())
+        rules.extend(['RULE-SET,telegram_ip,📲 Telegram,no-resolve',
+                      f'RULE-SET,apple_cn,{DOMESTIC_GROUP}', f'RULE-SET,microsoft_cn,{DOMESTIC_GROUP}'])
     for category, domains in SERVICE_DOMAINS.items():
         if category == DOMESTIC_GROUP:
             continue
@@ -436,10 +523,11 @@ def clash_policy(proxies, primary):
             rules.extend(ip_rules(TELEGRAM_NETWORKS, category))
     groups.append({'name': DOMESTIC_GROUP, 'type': 'select', 'proxies': ['DIRECT', *standard_choices[:-1]]})
     groups.append({'name': OTHER, 'type': 'select', 'proxies': standard_choices})
-    rules.extend(['DOMAIN,localhost,DIRECT', 'DOMAIN-SUFFIX,local,DIRECT', *ip_rules(LOCAL_NETWORKS, 'DIRECT')])
     rules.extend(f'DOMAIN-SUFFIX,{domain},{DOMESTIC_GROUP}' for domain in SERVICE_DOMAINS[DOMESTIC_GROUP])
-    rules.extend([f'RULE-SET,cn_domain,{DOMESTIC_GROUP}', f'RULE-SET,cn_ip,{DOMESTIC_GROUP},no-resolve',
-                  f'MATCH,{OTHER}'])
+    rules.append(f'RULE-SET,cn_domain,{DOMESTIC_GROUP}')
+    if template == 'enhanced':
+        rules.extend([f'RULE-SET,apple,{SELECT}', f'RULE-SET,microsoft,{SELECT}'])
+    rules.extend([f'RULE-SET,cn_ip,{DOMESTIC_GROUP},no-resolve', f'MATCH,{OTHER}'])
     return groups, rules
 
 
@@ -457,10 +545,11 @@ def clash_dns(ipv6):
         return [f'https://{ip}/dns-query#{group}' for ip in ('1.1.1.1', '1.0.0.1')]
 
     # A hostname endpoint needs independent bootstrap DNS before any proxy is usable.
-    direct = ['https://223.5.5.5/dns-query']
+    direct = ['https://223.5.5.5/dns-query', 'https://223.6.6.6/dns-query']
     policy = {f'+.{domain}': doh(AI) for domain in AI_DOMAINS}
     policy.update({host: doh(AI) for host in AI_HOSTS})
     policy['+.webpubsub.azure.com'] = doh(AI)
+    policy.update({f'+.{domain}': direct for domain in ('cn', *DOMESTIC_AI)})
     dns = {'enable': True, 'enhanced-mode': 'fake-ip', 'respect-rules': False, 'ipv6': ipv6,
            'default-nameserver': direct, 'proxy-server-nameserver': direct,
            'nameserver': doh(FAILOVER), 'nameserver-policy': policy,
@@ -495,13 +584,13 @@ def clash_config(settings):
                 password = settings.hy2_password if protocol == 'hysteria2' else settings.anytls_password
                 proxy.update(type=protocol, password=password, sni='node.internal', fingerprint=fingerprint)
             proxies.append(proxy)
-    groups, rules = clash_policy(proxies, settings.host)
+    groups, rules = clash_policy(proxies, settings.host, settings.template)
     ipv6 = is_ipv6(settings.host) or is_ipv6(settings.secondary_host)
     config = {'mixed-port': 7890, 'allow-lan': False, 'mode': 'rule', 'log-level': 'warning',
               'unified-delay': True, 'ipv6': ipv6, 'dns': clash_dns(ipv6), 'proxies': proxies,
-              'proxy-groups': groups, 'rule-providers': RULE_PROVIDERS, 'rules': rules}
+              'proxy-groups': groups, 'rule-providers': rule_providers(settings.template), 'rules': rules}
     # YAML permits JSON flow values, including a mapping as each sequence item.
-    lines = [f'# sing-box-vps subscription v{SUBSCRIPTION_VERSION}']
+    lines = [f'# sing-box-vps subscription v{SUBSCRIPTION_VERSION} {settings.template}']
     for name, value in config.items():
         if isinstance(value, list):
             lines.append(f'{name}:')
@@ -857,28 +946,59 @@ def show(settings):
     print('\n管理菜单：sudo sbv（root 用户直接输入 sbv）')
 
 
-def status(settings):
-    all_active = True
+def verify_deployment(settings, attempts=1):
+    services_ok = True
     for service in SERVICES:
         active = is_active(service)
+        services_ok &= active
         print(f'{service}  {"运行中" if active else "未运行"}')
-        all_active = all_active and active
-    result = response(settings)
-    if result.returncode == 0 and result.stdout == clash_config(settings):
-        print('订阅本机验证成功。请从客户端网络测试公网访问。')
-    elif settings.publication == 'https':
-        print('本机尚未通过订阅 TLS 或内容检查。请确认 TCP 443 公网可达、域名解析及证书签发日志。')
+    generation = CURRENT.resolve(strict=True)
+    expected = clash_config(settings)
+    files_ok = (json.loads((generation / 'server.json').read_text(encoding='utf-8')) ==
+                sing_box_config(settings, generation) and
+                (generation / 'public/clash.yaml').read_text(encoding='utf-8') == expected)
+    print('服务端与订阅配置', '一致' if files_ok else '与当前配置或模板不一致')
+    listening = set()
+    result = run('ss', '-Hlnut', capture=True, allow_failure=True)
+    for line in result.stdout.splitlines():
+        columns = line.split()
+        if len(columns) >= 5:
+            number = columns[4].rsplit(':', 1)[-1]
+            if number.isdigit():
+                listening.add((int(number), columns[0]))
+    required = listener_map(settings)
+    for port, transport in required:
+        print(f'{transport.upper()} {port}', '已监听' if (port, transport) in listening else '未监听')
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(2)
+        try:
+            reply = response(settings)
+        except subprocess.TimeoutExpired:
+            continue
+        if reply.returncode == 0:
+            break
     else:
-        print('本机订阅下载或内容检查失败。')
-    if settings.publication == 'https' and result.returncode == 0:
+        print('本机订阅暂未就绪。请检查服务和证书签发进度，再运行 sudo sbv status。')
+        return False
+    if reply.stdout != expected:
+        print('订阅响应与当前模板不一致，请运行 sudo sbv sub check。')
+        return False
+    print(f'本机订阅已验证，模板 v{SUBSCRIPTION_VERSION} ({settings.template})。')
+    print('公网入口可达性与各协议转发待从客户端网络验证。')
+    return services_ok and files_ok and result.returncode == 0 and required.keys() <= listening
+
+
+def status(settings):
+    ready = verify_deployment(settings)
+    if settings.publication == 'https' and ready:
         try:
             with socket.create_connection(('127.0.0.1', settings.subscription_port), timeout=4) as connection:
                 with ssl.create_default_context().wrap_socket(connection, server_hostname=settings.subscription_host) as tls:
                     print('订阅证书到期时间（UTC）', tls.getpeercert()['notAfter'])
         except OSError:
             print('暂时无法读取订阅证书状态。')
-    run('ss', '-lntu', capture=False)
-    return all_active and result.returncode == 0 and result.stdout == clash_config(settings)
+    return ready
 
 
 BBR_FILE = Path('/etc/sysctl.d/99-sing-box-vps-bbr.conf')
@@ -1035,6 +1155,7 @@ def upgrade():
 
 
 def set_options(parser):
+    parser.add_argument('--template', choices=('basic', 'enhanced'), help='基础或增强订阅模板')
     parser.add_argument('--host', help='节点公网 IP 或域名，首次安装时自动检测')
     parser.add_argument('--secondary-host', help='可选第二节点公网 IP 或域名（如 IPv6），传 - 或空字符串可清除')
     parser.add_argument('--subscription-host', help='订阅域名或订阅公网 IP')
@@ -1055,6 +1176,7 @@ def parser_for_commands():
     install = commands.add_parser('install', help='安装或恢复已有部署')
     set_options(install)
     install.add_argument('--restore', metavar='FILE', help='从受信任的备份文件恢复部署')
+    install.add_argument('--dual-stack', action='store_true', help='首次安装自动使用公网 IPv4 和 IPv6')
     bbr = install.add_mutually_exclusive_group()
     bbr.add_argument('--bbr', dest='bbr', action='store_true', default=None,
                      help='安装成功后开启 BBR + fq（默认开启）')
@@ -1130,6 +1252,7 @@ def options_to_settings(options, base=None, migrating=False):
             credentials = make_credentials(BIN / 'sing-box', Path(directory))
         base = Settings(name=default_node_name(), host=host, subscription_host=host, publication=publication,
                         subscription_port=443 if publication == 'https' else 18080,
+                        template=options.template or 'enhanced',
                         ports={protocol: values[1] for protocol, values in PROTOCOLS.items()},
                         reality_server='addons.mozilla.org', secondary_host=secondary_host, **credentials)
     host = options.host or (discover_address() if migrating and is_ip(base.host) else base.host)
@@ -1160,7 +1283,8 @@ def options_to_settings(options, base=None, migrating=False):
     return dataclasses.replace(base, name=options.name or base.name, host=host, subscription_host=subscription_host,
                                publication=publication, subscription_port=subscription_port, ports=ports,
                                reality_server=options.reality_server or base.reality_server,
-                               secondary_host=secondary_host, **new_credentials).validate()
+                               secondary_host=secondary_host, template=options.template or base.template,
+                               **new_credentials).validate()
 
 
 def outdated_generation(settings, generation):
@@ -1279,7 +1403,15 @@ def dispatch(options, source):
                 prompt_install(options)
             elif options.name is None:
                 options.name = ask('节点简称（可自行修改）', base.name)
+        if options.dual_stack and base is not None:
+            raise DeployError('已有安装或恢复备份请显式指定 --host 和 --secondary-host。')
         gid = prepare()
+        if base is None:
+            interactive = not options.non_interactive and sys.stdin.isatty()
+            choose_endpoints(options, interactive)
+            if interactive and options.template is None:
+                while options.template not in ('basic', 'enhanced'):
+                    options.template = ask('模板（basic 基础 / enhanced 增强）', 'enhanced').lower()
         settings = options_to_settings(options, base, migrating=old is None and base is not None)
         if old is not None and any(not binary_matches_pinned(name) for name in VERSIONS):
             upgrade()
@@ -1287,15 +1419,17 @@ def dispatch(options, source):
                 or not all(is_active(service) for service in SERVICES)):
             apply(settings, old, gid)
         install_manager(source)
-        configure_firewall(settings)
+        firewall_ok = configure_firewall(settings)
         if options.bbr is not False:
             try:
                 set_bbr('on')
             except (DeployError, OSError, subprocess.SubprocessError) as error:
                 print(f'节点已部署，BBR 检查结果：{error}', file=sys.stderr)
         show(settings)
-        if settings.publication == 'https' and response(settings).returncode:
-            print('证书签发完成后即可导入。若持续失败，请检查 TCP 443 的外部可达性并运行 sbv status。')
+        ready = verify_deployment(settings, attempts=6 if settings.publication == 'https' else 2)
+        if not firewall_ok or not ready:
+            print('已保留部署，但验收未通过。请按上面的提示处理后运行 sudo sbv status。', file=sys.stderr)
+            return 2
         return 0
     settings = current_settings()
     if command == 'sub':

@@ -240,7 +240,7 @@ class FirewallChecks(unittest.TestCase):
         settings = Mock(ports={'reality': 14443}, subscription_port=443, publication='http')
         for arguments in (['install', '--non-interactive', '--no-bbr'], ['configure'], ['upgrade']):
             with self.subTest(arguments=arguments), contextlib.ExitStack() as stack:
-                for name in ('prepare', 'install_manager', 'upgrade', 'show'):
+                for name in ('prepare', 'install_manager', 'upgrade', 'show', 'verify_deployment'):
                     stack.enter_context(patch.object(manager, name))
                 stack.enter_context(patch.object(manager, 'CURRENT'))
                 stack.enter_context(patch.object(manager, 'ROOT', self.root))

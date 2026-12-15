@@ -142,7 +142,7 @@ class InstallDefaultsChecks(unittest.TestCase):
                 self.assertEqual(options.protocols, 'tuic')
                 self.assertIs(options.bbr, enabled)
 
-    def dispatch_install(self, arguments=(), bbr_error=None):
+    def dispatch_install(self, arguments=(), bbr_error=None, firewall_ok=True, ready=True):
         settings = self.fresh_settings()
         current = Mock(spec=Path)
         current.is_symlink.return_value = False
@@ -152,15 +152,71 @@ class InstallDefaultsChecks(unittest.TestCase):
             stack.enter_context(patch.object(manager, 'options_to_settings', return_value=settings))
             apply = stack.enter_context(patch.object(manager, 'apply'))
             stack.enter_context(patch.object(manager, 'install_manager'))
-            stack.enter_context(patch.object(manager, 'configure_firewall'))
+            stack.enter_context(patch.object(manager, 'configure_firewall', return_value=firewall_ok))
+            stack.enter_context(patch.object(manager, 'verify_deployment', return_value=ready))
             show = stack.enter_context(patch.object(manager, 'show'))
             bbr = stack.enter_context(patch.object(manager, 'set_bbr', side_effect=bbr_error))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             result = manager.dispatch(self.parser.parse_args(['install', '--non-interactive', *arguments]), 'installer.sh')
-        self.assertEqual(result, 0)
+        self.assertEqual(result, 0 if firewall_ok and ready else 2)
         apply.assert_called_once()
         show.assert_called_once_with(settings)
         return bbr
+
+    def test_partial_installation_reports_failure(self):
+        self.dispatch_install(firewall_ok=False)
+        self.dispatch_install(ready=False)
+
+    def test_local_verification_checks_contents_and_listeners(self):
+        settings = self.fresh_settings()
+        (self.root / 'public').mkdir()
+        body = manager.clash_config(settings)
+        (self.root / 'public/clash.yaml').write_text(body, encoding='utf-8')
+        (self.root / 'server.json').write_text(json.dumps(manager.sing_box_config(settings, self.root)))
+        lines = [f'{transport} LISTEN 0 0 *:{port} *:*' for port, transport in manager.listener_map(settings)]
+        with patch.object(manager, 'CURRENT', self.root), patch.object(manager, 'is_active', return_value=True), \
+                patch.object(manager, 'run', return_value=Mock(returncode=0, stdout='\n'.join(lines))) as ports, \
+                patch.object(manager, 'response') as response, patch.object(manager.time, 'sleep'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            response.side_effect = [Mock(returncode=1), Mock(returncode=0, stdout=body)]
+            self.assertTrue(manager.verify_deployment(settings, 2))
+            response.side_effect = None
+            response.return_value = Mock(returncode=0, stdout='old')
+            self.assertFalse(manager.verify_deployment(settings))
+            response.return_value.stdout = body
+            ports.return_value.stdout = '\n'.join(lines[:-1])
+            self.assertFalse(manager.verify_deployment(settings))
+            ports.return_value.stdout = '\n'.join(lines)
+            (self.root / 'server.json').write_text('{}')
+            self.assertFalse(manager.verify_deployment(settings))
+
+    def test_address_selection(self):
+        with patch.object(manager, 'run', side_effect=[Mock(returncode=0, stdout=x) for x in
+                                                     ['1.2.3.4', '2606:4700:4700::1111']]):
+            found = manager.discover_addresses()
+        self.assertEqual(set(found), {4, 6})
+        opts = self.parser.parse_args(['install', '--dual-stack'])
+        with patch.object(manager, 'discover_addresses', return_value={4: found[4]}):
+            with self.assertRaises(manager.DeployError):
+                manager.choose_endpoints(opts, False)
+        with patch.object(manager, 'discover_addresses', return_value=found):
+            manager.choose_endpoints(opts, False)
+            self.assertEqual((opts.host, opts.secondary_host), (found[4], found[6]))
+            opts = self.parser.parse_args(['install'])
+            with patch('builtins.input', return_value='6'):
+                manager.choose_endpoints(opts, True)
+            self.assertEqual(opts.host, found[6])
+            self.assertIsNone(opts.secondary_host)
+
+    def test_templates_keep_identity_and_legacy_default(self):
+        settings = self.fresh_settings()
+        self.assertEqual(settings.template, 'enhanced')
+        saved = dataclasses.asdict(settings)
+        del saved['template']
+        old = manager.Settings(**saved).validate()
+        self.assertEqual(old.template, 'basic')
+        opts = self.parser.parse_args(['configure', '--template', 'enhanced'])
+        self.assertEqual(manager.options_to_settings(opts, old), settings)
 
     def test_noninteractive_install_attempts_bbr_by_default(self):
         self.dispatch_install().assert_called_once_with('on')
@@ -315,6 +371,7 @@ class InstallDefaultsChecks(unittest.TestCase):
             stack.enter_context(patch.object(manager, 'binary_matches_pinned', return_value=False))
             upgrade = stack.enter_context(patch.object(manager, 'upgrade'))
             stack.enter_context(patch.object(manager, 'install_manager'))
+            stack.enter_context(patch.object(manager, 'verify_deployment', return_value=True))
             stack.enter_context(patch.object(manager, 'configure_firewall'))
             stack.enter_context(patch.object(manager, 'set_bbr'))
             stack.enter_context(patch.object(manager, 'show'))

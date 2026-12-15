@@ -60,6 +60,13 @@ jobs:
           test -n "$url"
           echo "::add-mask::$url"
           curl -fsS "$url" > "$RUNNER_TEMP/first.yaml"
+          grep -q '^# sing-box-vps subscription .* enhanced$' "$RUNNER_TEMP/first.yaml"
+          sudo sbv configure --template basic > "$RUNNER_TEMP/basic"
+          curl -fsS "$url" > "$RUNNER_TEMP/basic.yaml"
+          grep -q '^# sing-box-vps subscription .* basic$' "$RUNNER_TEMP/basic.yaml"
+          sudo sbv sub check
+          sudo sbv configure --template enhanced > "$RUNNER_TEMP/enhanced"
+          curl -fsS "$url" | cmp -s - "$RUNNER_TEMP/first.yaml"
           sudo bash dist/sing-box-vps.sh install --non-interactive > "$RUNNER_TEMP/reinstall"
           test "$url" = "$(sed -n '/^http/{p;q;}' "$RUNNER_TEMP/reinstall")"
           curl -fsS "$url" | cmp -s - "$RUNNER_TEMP/first.yaml"

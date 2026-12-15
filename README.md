@@ -7,15 +7,28 @@
 适用于有公网入口、使用 systemd 的 Debian 或 Ubuntu，支持 amd64 和 arm64。通过 SSH 登录 VPS，在宿主机上运行。
 
 ```bash
-curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/download/sing-box-vps.sh
-sudo bash sb.sh install
+curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/download/sing-box-vps.sh && sudo bash sb.sh install
 ```
 
-两条命令用 `&&` 连接即可合成一行。全自动安装时，把第二条命令末尾的 `install` 改成 `install --non-interactive`。默认安装 REALITY、Hysteria2、AnyTLS 和 TUIC v5 全部四种协议。交互安装时会列出序号，回车保留全部；输入 `3 4` 或 `3,4` 可排除 AnyTLS 和 TUIC v5，至少保留一种协议。节点简称默认取主机名的短前缀（最长 12 个字符），安装时可直接修改；无法从主机名提取有效字符时使用 `VPS`。BBR + fq 默认开启，提示时输入 `n` 可跳过。已有脚本文件时，也可直接运行 `sudo bash ./sing-box-vps.sh install`。
+全自动安装可将末尾改成 `install --non-interactive`。默认启用 REALITY、Hysteria2、AnyTLS 和 TUIC v5。交互安装时回车保留全部，输入 `3 4` 或 `3,4` 排除 AnyTLS 和 TUIC v5，至少保留一种。节点简称取主机名前 12 个有效字符，无法提取时使用 `VPS`，可以手动修改。默认开启 BBR + fq，输入 `n` 可跳过。
+
+新安装会分别查询公网 IPv4 和 IPv6。交互时可以选择 `4`、`6`、`46`（双栈）或 `m`（手动输入）。自动安装默认使用一个地址，优先 IPv4。出口 IP 可能来自 NAT，请确认外部客户端能通过该地址访问这台机器。
+
+需要在 sudo 前校验安装包时，可在空目录中下载同一版本的文件并核对 SHA-256。
+
+```bash
+base=https://github.com/checkzhh-afk/sing-box-vps/releases/download/v0.8.0
+curl -fsSLO "$base/sing-box-vps.sh" &&
+curl -fsSLO "$base/SHA256SUMS" &&
+sha256sum --check SHA256SUMS &&
+sudo bash sing-box-vps.sh install
+```
 
 | 选项 | 用法 |
 |---|---|
 | `--host` | 指定给节点客户端使用的 IP 或域名，默认检测公网 IP |
+| `--dual-stack` | 仅用于新装。要求同时检测到公网 IPv4 和 IPv6，IPv4 为主入口，不能与手动入口参数合用 |
+| `--template enhanced` 或 `--template basic` | 新装默认增强版。重装和迁移保留所选模板，旧版无模板记录时用基础版 |
 | `--secondary-host` | 可选第二节点地址（如 IPv6），同时生成双栈节点；传 `-` 可清除 |
 | `--subscription-host` | 指定订阅域名或公网 IP，默认沿用节点地址 |
 | `--protocols reality,hysteria2,anytls,tuic` | 自选协议，以逗号分隔 |
@@ -40,16 +53,22 @@ sudo bash sb.sh install
 
 HTTPS 由 Caddy 通过 TCP 443 验证并续期。使用域名时，先把域名直接解析到这台 VPS。使用固定公网 IP 时，申请 Let’s Encrypt 短期 IP 证书。证书签发后运行 `sudo sbv status` 可检查下载和有效期。HTTP 模式传输包含节点凭据的 YAML，适合受控网络测试。请私下保存订阅链接和备份文件。 [Let’s Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 
+### 验收结果
+
+`install` 检查服务状态、所需 TCP/UDP 监听、服务端配置、订阅文件和本机订阅响应。HTTPS 首次签发期间最多尝试 6 次。退出码 `0` 表示本机验收通过，`2` 也可能表示部署已保留但验收或防火墙同步未通过，请结合输出判断。证书就绪后运行 `sudo sbv status`，防火墙同步失败可运行 `sudo sbv firewall`。仍需在客户端网络上验证公网订阅及各协议转发。
+
 ## 在 Clash 中使用
 
 复制安装完成后输出的 `/api/v1/client/subscribe?token=…&flag=meta` URL，粘贴到 Clash Verge Rev 的「订阅」或 Clash Meta 客户端的远程配置导入，然后启用。已有的 `/s/…/clash.yaml` 订阅也可以继续刷新。VPS 配置有变化时，点击「更新」，也可以在客户端设置定时刷新。 [Clash Verge Rev 订阅文档](https://www.clashverge.dev/guide/profile.html)
 
 ### Clash 策略组
 
-- **🚀 节点选择**默认使用 ⚡ 自动测速（180 秒，容差 60 ms），也可手选协议、🔄 故障转移（120 秒）或直连。节点简称如 `VPS-REAL`、`VPS-HY2`、`VPS-AT`、`VPS-TUIC`。双栈附加 `-4`、`-6`，其他双入口用 `-1`、`-2`。
-- **🤖 AI 服务**每 60 秒检查可用性，仅在主入口已启用的协议中按顺序切换。全部不可用时连接失败，不会退到第二入口或直连。主入口指 `--host`，请自行确认其真实出口。多地址域名、双栈和服务器出口策略可能导致公网 IP 改变。
+- **节点选择**默认自动测速，每 180 秒检查 Google 204，容差 80 ms。故障转移按需每 120 秒检查 Cloudflare 204。双栈节点名附加 `-4`、`-6`，其他双入口用 `-1`、`-2`。
+- **AI 服务**每 180 秒检查 ChatGPT 的公开 robots.txt，仅在主入口的协议中按顺序切换，不会退到第二入口或直连。检测只能说明该资源可达。Google 账号登录和 OAuth 相关主机也使用这个组，会影响其他使用相同登录域名的应用。
+- **基础版**包含 11 个策略组和 3 个 MRS 规则集。**增强版**有 13 个策略组和 15 个规则集，增加 GitHub 和指定下载域名分流，并补充 AI、流媒体、Telegram、Apple 和 Microsoft 分类。两版都内置常用域名及 Telegram 网段。规则集首次加载需要能访问 GitHub 原始文件。
+- 已有标准部署升级管理脚本后，可用 `sudo sbv configure --template enhanced` 或 `sudo sbv configure --template basic` 切换。切换可能重启服务，保留节点身份和原订阅链接。请在客户端刷新订阅。
 - Claude、ChatGPT、Gemini、Meta AI、Muse 等已列出的域名和相关资源优先于广告规则，含共享验证域名。国产 AI 名单直连。YouTube、Netflix、Disney+、Spotify、Telegram 和 🐟 漏网之鱼默认跟随节点选择。🎯 国内站点默认直连。
-- 海外默认 DoH 经故障转移组，AI 名单的 DoH 经 AI 组。代理域名引导和直连使用独立的国内 DoH。国内 IP 规则使用 `no-resolve`。广告、国内域名和 IP 规则集首次由 Mihomo 下载，之后每 24 小时检查更新。
+- 海外默认 DoH 经故障转移组，内置海外 AI 名单的 DoH 经 AI 组。国内解析有两个 DoH 地址，覆盖节点域名引导、直连、.cn 和内置国产 AI。国内 IP 规则使用 `no-resolve`。规则集每 24 小时检查更新。
 - Android Clash Meta 请导入完整远程配置并使用规则模式，检查客户端 DNS 覆写和绕过 VPN 的应用。策略只对经过内核并命中相应规则的流量生效。旧版内核若不支持 AnyTLS、MRS 或 DOMAIN-REGEX，请先更新客户端。
 
 ### 仅刷新订阅
@@ -95,4 +114,4 @@ sudo bash sb.sh sub check
 - 在仓库 **Settings → Actions → General → Workflow permissions** 启用 **Allow GitHub Actions to create and approve pull requests**，并确认组织策略允许所需的 `contents: write` 和 `pull-requests: write`。更新分支需允许工作流推送及更新，不要在该分支手工提交；建议对 `main` 启用分支保护，要求 `linux` / `firewall` 通过和人工审核。
 - 默认 `GITHUB_TOKEN` 推送不会自动触发其他 `push` 工作流，不要假定机器人 PR 上的检查已自动运行。检查 PR 是否需要人工批准运行；也可由维护者关闭后重新打开 PR 来触发 `pull_request`。如需自动触发，可配置仅限本仓库、具有 Contents 和 Pull requests 写权限的细粒度令牌为 Actions secret `UPSTREAM_PR_TOKEN`，不要写入仓库。不论如何触发，都要确认 `linux` / `firewall` 在 PR 最新提交上通过后再人工合并。
 - 工作流进入默认分支后，可在 Actions 手动运行并保留 `dry_run: true`；也可在本地执行 `python3 .github/scripts/update_upstream.py --dry-run`。预演会检查版本和可用的校验信息，但不写文件、不推送、不创建 PR。未发现更新时不创建 PR。
-- 本地运行 `python3 -m unittest discover -s tests -v`。若设置 `SB_VPS_TEST_TOOLS` 使用真实内核，可把 `GeoSite.dat` 和从配置所列 URL 下载的三个 `.mrs` 文件（位于 `ruleset/` 目录）放在 Mihomo 二进制旁，供配置加载测试使用。
+- 本地运行 `python3 -m unittest discover -s tests -v`。若设置 `SB_VPS_TEST_TOOLS` 使用真实内核，可把 `GeoSite.dat` 和按生成配置下载的 `.mrs` 规则文件（位于 `ruleset/` 目录）放在 Mihomo 二进制旁，供配置加载测试使用。

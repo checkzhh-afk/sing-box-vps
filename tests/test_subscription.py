@@ -36,15 +36,33 @@ class ClashPolicyChecks(unittest.TestCase):
         self.assertEqual(by_name[manager.DOMESTIC_GROUP]['proxies'][0], 'DIRECT')
         self.assertEqual(by_name[manager.AI]['type'], 'fallback')
         self.assertEqual(by_name[manager.AI]['proxies'], names)
-        for group, interval in [(manager.AUTO, 180), (manager.FAILOVER, 120), (manager.AI, 60)]:
+        self.assertEqual(len({by_name[n]['url'] for n in (manager.AUTO, manager.FAILOVER, manager.AI)}), 3)
+        for group, interval in [(manager.AUTO, 180), (manager.FAILOVER, 120), (manager.AI, 180)]:
             self.assertEqual(by_name[group]['interval'], interval)
-            self.assertEqual(by_name[group]['expected-status'], 204)
+            self.assertEqual(by_name[group]['expected-status'], 200 if group == manager.AI else 204)
         destinations = set(by_name) | set(names) | {'Backup', 'DIRECT'}
         for group in groups:
             self.assertLessEqual(set(group['proxies']), destinations - {group['name']})
         groups, _ = manager.clash_policy(nodes, 'missing')
         ai = next(g for g in groups if g['name'] == manager.AI)
         self.assertEqual(ai, {'name': manager.AI, 'type': 'select', 'proxies': ['REJECT']})
+
+    def test_enhanced_rules_and_order(self):
+        groups, rules = manager.clash_policy([{'name': 'A', 'server': 'primary'}], 'primary', 'enhanced')
+        providers = manager.rule_providers('enhanced')
+        self.assertEqual(len(providers), 15)
+        self.assertEqual(len(manager.rule_providers('basic')), 3)
+        self.assertEqual({r.split(',')[1] for r in rules if r.startswith('RULE-SET,')}, set(providers))
+        self.assertEqual(len({g['name'] for g in groups}), 13)
+        self.assertIn('RULE-SET,telegram_ip,📲 Telegram,no-resolve', rules)
+        self.assertIn('DOMAIN,accounts.google.com,' + manager.AI, rules)
+        self.assertLess(rules.index('DOMAIN,release-assets.githubusercontent.com,' + manager.DOWNLOAD),
+                        rules.index('RULE-SET,github,' + manager.GITHUB))
+        self.assertLess(rules.index('RULE-SET,apple_cn,' + manager.DOMESTIC_GROUP),
+                        rules.index('RULE-SET,apple,' + manager.SELECT))
+        dns = manager.clash_dns(True)
+        self.assertEqual(len(dns['direct-nameserver']), 2)
+        self.assertEqual(dns['nameserver-policy']['+.cn'], dns['direct-nameserver'])
 
     def test_ai_rules_precede_ads_and_domestic(self):
         _, rules = manager.clash_policy([{'name': 'Test', 'server': 'one'}], 'one')
@@ -135,7 +153,7 @@ class SubscriptionChecks(unittest.TestCase):
         self.cli('sing-box', 'check', '-c', directory / 'server.json')
         self.cli('mihomo', '-d', directory, '-t', '-f', directory / 'public' / 'clash.yaml')
         self.cli('caddy', 'validate', '--config', directory / 'Caddyfile', '--adapter', 'caddyfile')
-        dual = option_list(self.settings, secondary_host='2001:db8::1')
+        dual = option_list(self.settings, secondary_host='2001:db8::1', template='enhanced')
         dual_clash = directory / 'dual.yaml'
         dual_clash.write_text(manager.clash_config(dual), encoding='utf-8')
         self.cli('mihomo', '-d', directory, '-t', '-f', dual_clash)
