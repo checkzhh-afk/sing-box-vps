@@ -14,10 +14,12 @@ curl -fsSLo sb.sh https://github.com/checkzhh-afk/sing-box-vps/releases/latest/d
 
 新安装会分别查询公网 IPv4 和 IPv6。交互时可以选择 `4`、`6`、`46`（双栈）或 `m`（手动输入）。自动安装默认使用一个地址，优先 IPv4。出口 IP 可能来自 NAT，请确认外部客户端能通过该地址访问这台机器。
 
+入口选择决定订阅中提供给客户端的地址。安装器会单独检测内核的双栈监听能力。系统不支持 IPv6 时，端口检查和四种协议的入站监听都会使用 IPv4（`0.0.0.0`）。
+
 需要在 sudo 前校验安装包时，可在空目录中下载同一版本的文件并核对 SHA-256。
 
 ```bash
-base=https://github.com/checkzhh-afk/sing-box-vps/releases/download/v0.8.0
+base=https://github.com/checkzhh-afk/sing-box-vps/releases/download/v0.8.1
 curl -fsSLO "$base/sing-box-vps.sh" &&
 curl -fsSLO "$base/SHA256SUMS" &&
 sha256sum --check SHA256SUMS &&

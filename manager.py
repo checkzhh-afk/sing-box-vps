@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import dataclasses
+import errno
 import hashlib
 import ipaddress
 import json
@@ -316,10 +317,26 @@ def enabled_protocols(settings):
     return [protocol for protocol in PROTOCOLS if protocol in settings.ports]
 
 
+def listener_address():
+    # Python can be built with IPv6 even when the running kernel disables it.
+    if socket.has_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                probe.bind(('::', 0))
+            return socket.AF_INET6, '::'
+        except OSError as error:
+            if error.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT,
+                                   errno.ENOPROTOOPT, errno.EADDRNOTAVAIL):
+                raise DeployError(f'IPv6 监听检测失败：{error}') from error
+    return socket.AF_INET, '0.0.0.0'
+
+
 def sing_box_config(settings, config_dir):
+    _, address = listener_address()
     inbounds = []
     for protocol in enabled_protocols(settings):
-        base = {'tag': protocol, 'listen': '::', 'listen_port': settings.ports[protocol]}
+        base = {'tag': protocol, 'listen': address, 'listen_port': settings.ports[protocol]}
         tls = {'enabled': True, 'server_name': 'node.internal',
                'certificate_path': (config_dir / 'cert.pem').as_posix(),
                'key_path': (config_dir / 'key.pem').as_posix()}
@@ -343,7 +360,7 @@ def sing_box_config(settings, config_dir):
 
 
 # Domain suffixes are bundled with the profile so the proxy groups work on first import.
-SUBSCRIPTION_VERSION = '0.8.0'
+SUBSCRIPTION_VERSION = '0.8.1'
 SHORT_PROTOCOL = {'reality': 'REAL', 'hysteria2': 'HY2', 'anytls': 'AT', 'tuic': 'TUIC'}
 SELECT, AUTO, FAILOVER = '🚀 节点选择', '⚡ 自动测速', '🔄 故障转移'
 AI, DOMESTIC_GROUP, OTHER = '🤖 AI 服务', '🎯 国内站点', '🐟 漏网之鱼'
@@ -846,6 +863,7 @@ def listener_map(settings):
 
 
 def check_ports(settings, old):
+    family, address = listener_address()
     previous = listener_map(old)
     for (port, transport), service in listener_map(settings).items():
         if (port, transport) in previous:
@@ -854,14 +872,15 @@ def check_ports(settings, old):
             continue
         try:
             kind = socket.SOCK_DGRAM if transport == 'udp' else socket.SOCK_STREAM
-            with socket.socket(socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET, kind) as listener:
+            with socket.socket(family, kind) as listener:
                 if transport == 'tcp':
                     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 if listener.family == socket.AF_INET6:
                     listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-                listener.bind(('::' if listener.family == socket.AF_INET6 else '0.0.0.0', port))
+                listener.bind((address, port))
         except OSError as error:
-            raise DeployError(f'{transport.upper()} {port} 无法监听，请检查端口占用或更换端口。') from error
+            reason = '端口已被占用，请更换端口或检查占用进程。' if error.errno == errno.EADDRINUSE else str(error)
+            raise DeployError(f'{transport.upper()} {port} 无法监听：{reason}') from error
 
 
 def apply(settings, old, gid):

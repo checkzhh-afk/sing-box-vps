@@ -1,8 +1,10 @@
 import contextlib
 import dataclasses
+import errno
 import io
 import json
 from pathlib import Path
+import socket
 import ssl
 import subprocess
 import sys
@@ -69,6 +71,46 @@ class InstallDefaultsChecks(unittest.TestCase):
                     sub('update')
             self.assertEqual(path.read_bytes(), b'old')
             restart.assert_not_called()
+
+    def test_listeners_follow_kernel_support_on_all_five_ports(self):
+        settings = dataclasses.replace(self.fresh_settings(), publication='https', subscription_port=443)
+        for ipv6 in (False, True):
+            with self.subTest(ipv6=ipv6):
+                calls, binds = [], []
+
+                def create(family, kind):
+                    calls.append(family)
+                    if family == socket.AF_INET6 and not ipv6:
+                        raise OSError(errno.EAFNOSUPPORT, 'IPv6 disabled')
+                    listener = Mock(family=family)
+                    listener.bind.side_effect = lambda addr: binds.append((family, kind, *addr))
+                    return contextlib.nullcontext(listener)
+
+                with patch.object(socket, 'has_ipv6', True), patch.object(socket, 'socket', create):
+                    manager.check_ports(settings, None)
+                    inbounds = manager.sing_box_config(settings, self.root)['inbounds']
+                family, host = (socket.AF_INET6, '::') if ipv6 else (socket.AF_INET, '0.0.0.0')
+                self.assertEqual(calls, [socket.AF_INET6] + [family] * 5 + [socket.AF_INET6])
+                self.assertCountEqual([entry for entry in binds if entry[-1]], [
+                    (family, socket.SOCK_STREAM, host, port) for port in (443, 14443, 14445)
+                ] + [(family, socket.SOCK_DGRAM, host, port) for port in (14444, 14446)])
+                self.assertEqual([item['listen'] for item in inbounds], [host] * 4)
+
+    def test_ipv6_probe_does_not_hide_resource_errors(self):
+        with patch.object(socket, 'has_ipv6', True), patch.object(
+                socket, 'socket', side_effect=OSError(errno.EMFILE, 'too many files')):
+            with self.assertRaisesRegex(manager.DeployError, 'too many files'):
+                manager.listener_address()
+
+    def test_ipv4_port_in_use_is_still_rejected(self):
+        settings = self.fresh_settings()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            other.bind(('0.0.0.0', 0))
+            other.listen()
+            port = other.getsockname()[1]
+            with patch.object(socket, 'has_ipv6', False), self.assertRaisesRegex(
+                    manager.DeployError, f'TCP {port} 无法监听'):
+                manager.check_ports(dataclasses.replace(settings, subscription_port=port), None)
 
     def test_noninteractive_install_enables_all_four_protocols(self):
         settings = self.fresh_settings()
