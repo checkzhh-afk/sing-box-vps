@@ -47,6 +47,23 @@ class ClashPolicyChecks(unittest.TestCase):
         ai = next(g for g in groups if g['name'] == manager.AI)
         self.assertEqual(ai, {'name': manager.AI, 'type': 'select', 'proxies': ['REJECT']})
 
+    def test_domestic_app_rules_after_ads_before_cn_provider(self):
+        for template in ('basic', 'enhanced'):
+            _, rules = manager.clash_policy([{'name': 'A', 'server': 'primary'}], 'primary', template)
+            ads = rules.index('RULE-SET,ads_domain,REJECT')
+            cn = rules.index('RULE-SET,cn_domain,' + manager.DOMESTIC_GROUP)
+            for domain in ('servicewechat.com', 'tenpay.com', 'qqmail.com', 'biliapi.com',
+                           'biliapi.net', 'biliimg.com', 'bilivideo.net', 'b23.tv', 'acgvideo.com',
+                           'taobao.net', 'taobaocdn.com', 'tbcache.com', 'alipayobjects.com',
+                           'alipaydns.com', 'antgroup.com', 'antfin.com', '360buy.com',
+                           '360buyimg.com', 'baitiao.com', 'toutiaocdn.com', 'toutiaoimg.com',
+                           'toutiaostatic.com', 'toutiaoapi.com', 'xhscdn.net', 'xhsrcdn.com', 'xhslink.com'):
+                with self.subTest(template=template, domain=domain):
+                    rule = f'DOMAIN-SUFFIX,{domain},' + manager.DOMESTIC_GROUP
+                    self.assertEqual(rules.count(rule), 1)
+                    self.assertLess(ads, rules.index(rule))
+                    self.assertLess(rules.index(rule), cn)
+
     def test_enhanced_rules_and_order(self):
         groups, rules = manager.clash_policy([{'name': 'A', 'server': 'primary'}], 'primary', 'enhanced')
         providers = manager.rule_providers('enhanced')
