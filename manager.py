@@ -42,9 +42,9 @@ PROTOCOLS = {'reality': ('REALITY', 14443, 'tcp'),
 META_SUBSCRIBE = '/api/v1/client/subscribe'
 ACME = 'https://acme-v02.api.letsencrypt.org/directory'
 VERSIONS = {
-    'sing-box': ('SagerNet/sing-box', '1.14.7', 'sing-box-{version}-linux-{arch}.tar.gz', {
-        'amd64': 'f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a',
-        'arm64': '281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a',
+    'sing-box': ('SagerNet/sing-box', '1.14.10', 'sing-box-{version}-linux-{arch}.tar.gz', {
+        'amd64': '735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef',
+        'arm64': '93eb704158172adbc85b44670a3dc547db43efd4613a99400e84fdc079de7578',
     }),
     'caddy': ('caddyserver/caddy', '2.11.9', 'caddy_{version}_linux_{arch}.tar.gz', {
         'amd64': '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb',
